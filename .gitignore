@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+video/
+config/input_sources.yaml
 outputs/videos/*
 outputs/logs/*
 models/*.pt

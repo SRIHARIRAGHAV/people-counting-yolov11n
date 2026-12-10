@@ -263,6 +263,8 @@ def resolve_output_path(config: dict) -> None:
     if not path.is_absolute():
         path = PROJECT_ROOT / path
     path = path.resolve()
+    if path.suffix.lower() != ".mp4":
+        path = path.with_suffix(".mp4")
     if path.exists():
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         path = path.with_name(f"{path.stem}_{timestamp}{path.suffix}")
@@ -371,6 +373,14 @@ def run() -> int:
         if not first_frame_ok or first_frame is None:
             logger.error("Connected source did not provide a valid first frame.")
             return 1
+        source_height, source_width = first_frame.shape[:2]
+        capture.source_width = int(source_width)
+        capture.source_height = int(source_height)
+        logger.info(
+            "Source frame dimensions retained: %dx%d",
+            capture.source_width,
+            capture.source_height,
+        )
 
         if display.display_enabled:
             selected_line = display.select_counting_line(first_frame)

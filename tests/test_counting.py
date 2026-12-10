@@ -75,6 +75,9 @@ class TestCounting(unittest.TestCase):
         events = counter.process_tracks([Track(1, (40, 40, 60, 80), 0.9)])
         events = counter.process_tracks([Track(1, (40, 120, 60, 160), 0.9)])
         self.assertEqual(counter.total_entries, 1)
+        self.assertEqual(counter.session_entries, 1)
+        self.assertEqual(counter.session_exits, 0)
+        self.assertEqual(counter.current_occupancy, 1)
         self.assertEqual(events[0]["event_type"], "ENTRY")
 
     def test_exit_crossing(self):

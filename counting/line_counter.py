@@ -58,6 +58,8 @@ class LineCounter:
         self.initial_occupancy = initial
         self._total_entries = entries
         self._total_exits = exits
+        self._session_entries = 0
+        self._session_exits = 0
         self.events = self.occupancy.events()
         self._active_track_ids: set[int] = set()
         self._missing_frames: dict[int, int] = {}
@@ -82,6 +84,14 @@ class LineCounter:
     @total_exits.setter
     def total_exits(self, value: int) -> None:
         self._total_exits = int(value)
+
+    @property
+    def session_entries(self) -> int:
+        return self._session_entries
+
+    @property
+    def session_exits(self) -> int:
+        return self._session_exits
 
     def process_tracks(self, tracks: Iterable[Any]) -> list[dict[str, Any]]:
         track_list = list(tracks)
@@ -126,6 +136,10 @@ class LineCounter:
             event["direction"] = crossing_direction
             event["event_type"] = event_type.upper()
             self.events.insert(0, event)
+            if event_type == "entry":
+                self._session_entries += 1
+            else:
+                self._session_exits += 1
             new_events.append(event)
 
         newly_missing = self._active_track_ids - active_ids
@@ -156,6 +170,8 @@ class LineCounter:
         self._total_entries = entries
         self._total_exits = exits
         self.events.clear()
+        self._session_entries = 0
+        self._session_exits = 0
         self._active_track_ids.clear()
         self._missing_frames.clear()
         self.direction.reset()

@@ -26,8 +26,6 @@ class TestVideoCapture(unittest.TestCase):
             "video": {
                 "source_type": "usb",
                 "source": 1,
-                "resize_width": 640,
-                "resize_height": 480,
             }
         }
         capture = VideoCapture(config)

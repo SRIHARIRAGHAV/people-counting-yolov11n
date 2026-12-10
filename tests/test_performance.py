@@ -179,6 +179,20 @@ class TestPerformance(unittest.TestCase):
         self.assertIsNone(selected)
         destroy_window.assert_called_once_with("Configure Counting Line")
 
+    def test_letterbox_display_preserves_aspect_ratio_without_changing_source_size(self):
+        display = VideoDisplay({"video": {"display_enabled": True}})
+        source = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        display_frame, scale, offset_x, offset_y = display._letterbox_frame(
+            source,
+            max_width=1280,
+            max_height=720,
+        )
+        self.assertEqual(display_frame.shape, (720, 1280, 3))
+        self.assertAlmostEqual(scale, 2 / 3, places=6)
+        self.assertEqual(offset_x, 0)
+        self.assertEqual(offset_y, 0)
+        self.assertEqual(source.shape, (1080, 1920, 3))
+
     def test_overlay_uses_current_runtime_metrics_and_tracking_ids(self):
         display = VideoDisplay(
             {
@@ -204,11 +218,13 @@ class TestPerformance(unittest.TestCase):
         self.assertIn("park_video", labels)
         self.assertIn("CURRENT OCCUPANCY", labels)
         self.assertIn("9", labels)
-        self.assertIn("12", labels)
-        self.assertIn("3", labels)
+        self.assertIn("SESSION ENTRIES", labels)
+        self.assertIn("SESSION EXITS", labels)
+        self.assertIn("2", labels)
+        self.assertIn("1", labels)
         self.assertIn("IDs 42", labels)
-        self.assertIn("Session +2", labels)
-        self.assertIn("Session +1", labels)
+        self.assertIn("Lifetime 12", labels)
+        self.assertIn("Lifetime 3", labels)
         self.assertIn("24.5", labels)
 
 

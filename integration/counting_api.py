@@ -35,6 +35,12 @@ class CountingAPI:
             "total_exits": int(self.line_counter.total_exits),
             "current_occupancy": int(self.line_counter.current_occupancy),
             "active_tracks": int(active_tracks),
+            "session_entries": int(
+                getattr(self.line_counter, "session_entries", 0)
+            ),
+            "session_exits": int(
+                getattr(self.line_counter, "session_exits", 0)
+            ),
             "processing_fps": processing_fps,
             "inference_fps": inference_fps,
             "device": self.device,

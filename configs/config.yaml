@@ -1,0 +1,81 @@
+# Execution mode: auto, cpu or gpu
+execution:
+  mode: auto
+  device: auto
+
+detection:
+  model_path: models/crowdhuman_yolo11n_best.pt
+  confidence: 0.25
+  iou: 0.45
+  max_detections: 300
+  image_width: 640
+  image_height: 640
+  fp16: true
+  tiled_inference:
+    enabled: false
+    tile_width: 640
+    tile_height: 640
+    overlap: 0.20
+    merge_iou: 0.55
+  geometric_filter:
+    enabled: false
+    max_aspect_ratio: 6.0
+    min_height_ratio: 0.0
+    min_width_ratio: 0.0
+    min_area_ratio: 0.0
+
+tracking:
+  tracker: bytetrack
+  min_track_hits: 1
+  track_buffer: 30
+  track_high_thresh: 0.25
+  track_low_thresh: 0.10
+  match_thresh: 0.8
+  new_track_thresh: 0.25
+  lost_track_thresh: 0.25
+  conf_thresh: 0.35
+  iou_thresh: 0.45
+
+counting:
+  camera_id: "camera_01"
+  initial_occupancy: 0
+  persistence_path: "outputs/occupancy.db"
+  line:
+    point_a: [320, 360]
+    point_b: [320, 720]
+  dead_zone: 8.0
+  entry_direction: "a_to_b"
+  exit_direction: "b_to_a"
+  crossing_confirmation_frames: 2
+  duplicate_prevention_enabled: true
+  duplicate_cooldown_seconds: 3.0
+  lost_track_frames: 30
+  allow_negative_occupancy: false
+
+video:
+  source: "0"
+  source_type: "usb"
+  frame_skip: 0
+  camera_index: 0
+  rtsp_reconnect_seconds: 3.0
+  queue_size: 3
+  max_frame_age_seconds: 0.5
+  output_enabled: true
+  output_path: outputs/videos/people_counting.mp4
+  output_codec: "mp4v"
+  display_enabled: true
+  display_every_n_frames: 1
+  output_async: true
+  output_queue_size: 3
+  output_fps: 30.0
+  resize_width: 1280
+  resize_height: 720
+
+performance:
+  fps_log_interval_seconds: 5.0
+  resource_log_interval_seconds: 5.0
+
+api:
+  enabled: false
+  host: "127.0.0.1"
+  port: 8000

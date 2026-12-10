@@ -1,0 +1,13 @@
+{
+  "frames": [
+    {
+      "image": "video/example.jpg",
+      "persons": [
+        {
+          "box": [100, 200, 160, 330],
+          "distance": "near"
+        }
+      ]
+    }
+  ]
+}

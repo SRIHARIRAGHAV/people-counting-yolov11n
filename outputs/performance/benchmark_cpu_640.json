@@ -1,0 +1,20 @@
+{
+  "source": "C:\\SA\\people_count\\People_Counting\\video\\park_video.mp4",
+  "frames_processed": 120,
+  "warmup_frames": 10,
+  "frame_skip": 0,
+  "device": "cpu",
+  "checkpoint": "C:\\SA\\people_count\\People_Counting\\models\\crowdhuman_yolo11n_best.pt",
+  "image_size": [
+    640,
+    640
+  ],
+  "average_inference_latency_ms": 179.372,
+  "average_tracker_processing_ms": 9.982,
+  "average_total_frame_ms": 189.4,
+  "average_fps": 5.28,
+  "cpu_percent": 168.518,
+  "memory_rss_mib": 358.68,
+  "last_active_tracks": 0,
+  "track_result_count": 0
+}

@@ -1,0 +1,13 @@
+{
+  "source": "video/park_video.mp4",
+  "frames_processed": 65,
+  "device": "cpu",
+  "checkpoint": "models/crowdhuman_yolo11n_best.pt",
+  "image_size": [640, 640],
+  "average_inference_latency_ms": 161.94,
+  "average_tracker_processing_ms": 271.28,
+  "average_total_frame_ms": 271.28,
+  "average_fps": 3.69,
+  "cpu_percent": 196.45,
+  "memory_rss_mib": 380.99
+}

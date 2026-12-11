@@ -53,3 +53,54 @@ class ConfigLoader:
         if "exit_direction" in camera:
             counting["exit_direction"] = str(camera["exit_direction"])
         return config
+
+    def load_entrance(self, camera_id: str) -> dict[str, Any] | None:
+        """Load a saved entrance boundary for a named camera/source."""
+        path = self.project_root / "configs" / "entrances.yaml"
+        if not path.exists():
+            return None
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError("PyYAML is required to load entrance configuration.") from exc
+        with path.open("r", encoding="utf-8") as handle:
+            loaded = yaml.safe_load(handle)
+        if not isinstance(loaded, dict):
+            return None
+        entrances = loaded.get("entrances")
+        if not isinstance(entrances, dict):
+            return None
+        entrance = entrances.get(str(camera_id))
+        return dict(entrance) if isinstance(entrance, dict) else None
+
+    def save_entrance(
+        self,
+        camera_id: str,
+        entrance: dict[str, Any],
+    ) -> Path:
+        """Persist one entrance boundary keyed by camera/source identity."""
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError("PyYAML is required to save entrance configuration.") from exc
+        path = self.project_root / "configs" / "entrances.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        loaded: dict[str, Any] = {}
+        if path.exists():
+            with path.open("r", encoding="utf-8") as handle:
+                existing = yaml.safe_load(handle)
+            if isinstance(existing, dict):
+                loaded = existing
+        entrances = loaded.get("entrances")
+        if not isinstance(entrances, dict):
+            entrances = {}
+        entrances[str(camera_id)] = dict(entrance)
+        loaded["entrances"] = entrances
+        with path.open("w", encoding="utf-8") as handle:
+            yaml.safe_dump(
+                loaded,
+                handle,
+                default_flow_style=False,
+                sort_keys=True,
+            )
+        return path

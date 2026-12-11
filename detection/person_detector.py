@@ -80,11 +80,13 @@ class PersonDetector:
         allowed_models = {
             (self.project_root / "models" / "yolo11n.pt").resolve(),
             (self.project_root / "models" / "crowdhuman_yolo11n_best.pt").resolve(),
+            (self.project_root / "models" / "wider_yolo11n_best.pt").resolve(),
         }
         if candidate not in allowed_models:
             raise ValueError(
-                "Unsupported model path. Use models/yolo11n.pt "
-                "or models/crowdhuman_yolo11n_best.pt."
+                "Unsupported model path. Use models/yolo11n.pt, "
+                "models/crowdhuman_yolo11n_best.pt, or "
+                "models/wider_yolo11n_best.pt."
             )
         if not candidate.is_file():
             raise FileNotFoundError(f"Model checkpoint not found: {candidate}")

@@ -7,6 +7,8 @@ from counting.direction_detector import DirectionDetector
 from counting.duplicate_prevention import DuplicatePrevention
 from tracking.bytetrack_manager import Track
 from counting.occupancy_manager import OccupancyManager
+from utils.config_loader import ConfigLoader
+from main import entrance_config_key
 
 
 CONFIG = {
@@ -368,6 +370,38 @@ class TestCounting(unittest.TestCase):
         self.assertEqual(counter.session_exits, 1)
         self.assertEqual(counter.current_occupancy, 0)
         counter.occupancy.close()
+
+    def test_saved_entrance_geometry_loads_for_repeated_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loader = ConfigLoader(Path(tmp))
+            entrance = {
+                "reference_width": 1920,
+                "reference_height": 1080,
+                "line": {
+                    "point_a": [960, 500],
+                    "point_b": [960, 900],
+                },
+                "entry_direction": "a_to_b",
+                "exit_direction": "b_to_a",
+            }
+            loader.save_entrance("usb_0", entrance)
+            loaded = loader.load_entrance("usb_0")
+            self.assertEqual(loaded, entrance)
+            self.assertIsNone(loader.load_entrance("usb_1"))
+
+    def test_entrance_keys_are_separate_for_video_and_cameras(self):
+        self.assertEqual(
+            entrance_config_key("video", "video/park_video.mp4", "video_session"),
+            "video_park_video",
+        )
+        self.assertEqual(
+            entrance_config_key("usb", "0", "usb_0"),
+            "usb_0",
+        )
+        self.assertEqual(
+            entrance_config_key("rtsp", "rtsp://camera", "rtsp_camera_1"),
+            "rtsp_camera_1",
+        )
 
 
 if __name__ == "__main__":

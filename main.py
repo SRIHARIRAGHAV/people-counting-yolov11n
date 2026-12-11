@@ -305,6 +305,19 @@ def resolve_source_identity(
     return "unknown_source", False
 
 
+def entrance_config_key(source_type: str, source: Any, camera_id: str) -> str:
+    """Return a stable entrance configuration key for a source."""
+    source_type = str(source_type).lower()
+    if source_type == "video":
+        name = Path(str(source)).stem or "video"
+        safe_name = "".join(
+            character if character.isalnum() or character in "-_" else "_"
+            for character in name
+        ).strip("_")
+        return f"video_{safe_name or 'session'}"
+    return camera_id
+
+
 def resolve_output_path(config: dict) -> None:
     output_path = config.get("video", {}).get("output_path")
     if not output_path:
@@ -540,7 +553,20 @@ def run() -> int:
             capture.source_height,
         )
 
-        if display.display_enabled:
+        entrance_key = entrance_config_key(source_type, source, source_camera_id)
+        saved_entrance = config_loader.load_entrance(entrance_key)
+        if saved_entrance is not None:
+            saved_line = saved_entrance.get("line", {})
+            config["counting"]["line"] = {
+                "point_a": list(saved_line.get("point_a", [320, 360])),
+                "point_b": list(saved_line.get("point_b", [320, 720])),
+            }
+            line_reference_width = float(saved_entrance.get("reference_width", source_width))
+            line_reference_height = float(saved_entrance.get("reference_height", source_height))
+            config["counting"]["entry_direction"] = str(saved_entrance.get("entry_direction", "a_to_b"))
+            config["counting"]["exit_direction"] = str(saved_entrance.get("exit_direction", "b_to_a"))
+            logger.info("Loaded saved entrance geometry: camera=%s", entrance_key)
+        elif display.display_enabled:
             selected_line = display.select_counting_line(first_frame)
             if selected_line is None:
                 logger.info("Counting-line selection cancelled.")
@@ -551,8 +577,19 @@ def run() -> int:
             }
             line_reference_width = source_width
             line_reference_height = source_height
+            config_loader.save_entrance(
+                entrance_key,
+                {
+                    "reference_width": source_width,
+                    "reference_height": source_height,
+                    "line": config["counting"]["line"],
+                    "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
+                    "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
+                },
+            )
             logger.info(
-                "Counting line confirmed: point_a=%s point_b=%s",
+                "Saved entrance geometry once: camera=%s point_a=%s point_b=%s",
+                entrance_key,
                 selected_line[0],
                 selected_line[1],
             )
@@ -562,6 +599,24 @@ def run() -> int:
             )
             line_reference_height = float(
                 config["counting"].get("line_reference_height", 720)
+            )
+            configured_line = config["counting"].get("line", {})
+            config_loader.save_entrance(
+                entrance_key,
+                {
+                    "reference_width": line_reference_width,
+                    "reference_height": line_reference_height,
+                    "line": {
+                        "point_a": list(configured_line.get("point_a", [320, 360])),
+                        "point_b": list(configured_line.get("point_b", [320, 720])),
+                    },
+                    "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
+                    "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
+                },
+            )
+            logger.info(
+                "Saved default entrance geometry for non-display startup: camera=%s",
+                entrance_key,
             )
 
         configured_line = config["counting"].get("line", {})

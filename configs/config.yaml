@@ -4,7 +4,7 @@ execution:
   device: auto
 
 detection:
-  model_path: models/crowdhuman_yolo11n_best.pt
+  model_path: models/wider_yolo11n_best.pt
   confidence: 0.25
   iou: 0.45
   max_detections: 300
@@ -37,6 +37,7 @@ tracking:
   iou_thresh: 0.45
 
 counting:
+  mode: automatic
   camera_id: "camera_01"
   initial_occupancy: 0
   persistence_path: "outputs/occupancy.db"

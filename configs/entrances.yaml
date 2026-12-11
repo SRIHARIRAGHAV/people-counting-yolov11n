@@ -1,0 +1,61 @@
+entrances:
+  rtsp_camera_3:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 1000
+      - 712
+      point_b:
+      - 1282
+      - 706
+    reference_height: 1080
+    reference_width: 1920
+  video_few_persons:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 320
+      - 360
+      point_b:
+      - 320
+      - 720
+    reference_height: 720.0
+    reference_width: 640.0
+  video_low_crowd:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 469
+      - 1259
+      point_b:
+      - 1141
+      - 700
+    reference_height: 2560
+    reference_width: 1440
+  video_park_video:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 405
+      - 390
+      point_b:
+      - 672
+      - 395
+    reference_height: 480
+    reference_width: 1038
+  video_video15:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 746
+      - 423
+      point_b:
+      - 568
+      - 960
+    reference_height: 1080
+    reference_width: 1920

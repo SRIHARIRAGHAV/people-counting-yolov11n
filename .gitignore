@@ -5,8 +5,7 @@ venv/
 video/*.mp4
 video/*.avi
 configs/input_sources.yaml
-outputs/videos/*
-outputs/logs/*
+outputs/
 models/*.pt
 models/*.onnx
 *.log

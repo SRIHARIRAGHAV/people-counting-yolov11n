@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from main import configured_input_source
+from main import configured_input_source, resolve_source_identity
 from utils.config_loader import ConfigLoader
 from video.video_capture import VideoCapture
 
@@ -219,6 +219,61 @@ class TestInputSources(unittest.TestCase):
             (self.project_root / "video" / "park video.mp4").resolve(),
         )
         self.assertEqual(description, "park_video (VIDEO FILE)")
+
+    def test_source_identity_rules_are_separate_and_credentials_are_not_exposed(self):
+        config = self.config(
+            "rtsp_camera_1",
+            {
+                "rtsp_camera_1": {
+                    "type": "rtsp",
+                    "enabled": True,
+                    "url": "rtsp://username:secret@camera-ip:554/live/2",
+                },
+                "rtsp_camera_2": {
+                    "type": "rtsp",
+                    "enabled": True,
+                    "url": "rtsp://username:secret@camera-ip:554/live/3",
+                },
+            },
+        )
+
+        video_identity, video_session_only = resolve_source_identity(
+            config, "video", "/tmp/video-a.mp4"
+        )
+        second_video_identity, second_session_only = resolve_source_identity(
+            config, "video", "/tmp/video-b.mp4"
+        )
+        usb_0_identity, usb_0_session_only = resolve_source_identity(
+            config, "usb", 0
+        )
+        usb_1_identity, usb_1_session_only = resolve_source_identity(
+            config, "usb", 1
+        )
+        rtsp_1_identity, rtsp_1_session_only = resolve_source_identity(
+            config,
+            "rtsp",
+            "rtsp://username:secret@camera-ip:554/live/2",
+        )
+        rtsp_2_identity, rtsp_2_session_only = resolve_source_identity(
+            config,
+            "rtsp",
+            "rtsp://username:secret@camera-ip:554/live/3",
+        )
+
+        self.assertEqual(video_identity, "video_session")
+        self.assertEqual(second_video_identity, "video_session")
+        self.assertTrue(video_session_only)
+        self.assertTrue(second_session_only)
+        self.assertEqual(usb_0_identity, "usb_0")
+        self.assertEqual(usb_1_identity, "usb_1")
+        self.assertFalse(usb_0_session_only)
+        self.assertFalse(usb_1_session_only)
+        self.assertEqual(rtsp_1_identity, "rtsp_camera_1")
+        self.assertEqual(rtsp_2_identity, "rtsp_camera_2")
+        self.assertFalse(rtsp_1_session_only)
+        self.assertFalse(rtsp_2_session_only)
+        self.assertNotIn("secret", rtsp_1_identity)
+        self.assertNotIn("username", rtsp_1_identity)
 
     def test_selected_video_is_passed_to_existing_capture(self):
         config = self.config(

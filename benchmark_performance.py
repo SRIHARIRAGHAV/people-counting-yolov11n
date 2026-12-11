@@ -30,6 +30,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--image-width", type=int)
     parser.add_argument("--image-height", type=int)
+    parser.add_argument("--confidence", type=float)
+    parser.add_argument("--iou", type=float)
     parser.add_argument("--frame-skip", type=int, default=0)
     parser.add_argument("--output")
     return parser.parse_args()
@@ -48,6 +50,11 @@ def main() -> int:
         config["detection"]["image_width"] = args.image_width
     if args.image_height is not None:
         config["detection"]["image_height"] = args.image_height
+    if args.confidence is not None:
+        config["detection"]["confidence"] = args.confidence
+        config["tracking"]["conf_thresh"] = args.confidence
+    if args.iou is not None:
+        config["detection"]["iou"] = args.iou
 
     detector = PersonDetector(config, PROJECT_ROOT)
     tracker = ByteTrackManager(config, detector)

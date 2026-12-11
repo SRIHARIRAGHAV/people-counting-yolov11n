@@ -55,6 +55,21 @@ class TestTracking(unittest.TestCase):
         self.assertEqual(confirmed[0].track_id, 9)
         self.assertEqual(confirmed[0].hit_count, 3)
 
+    def test_tracker_threshold_uses_detector_confidence_when_not_overridden(self):
+        detector = type(
+            "DetectorLike",
+            (),
+            {
+                "confidence": 0.20,
+                "project_root": Path.cwd(),
+            },
+        )()
+        manager = ByteTrackManager(
+            {"tracking": {"tracker": "bytetrack", "conf_thresh": 0.35}},
+            detector,
+        )
+        self.assertEqual(manager.conf_thresh, 0.35)
+
     def test_tiled_detections_can_use_ultralytics_bytetrack(self):
         detector = type(
             "DetectorLike",

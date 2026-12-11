@@ -227,6 +227,148 @@ class TestCounting(unittest.TestCase):
             self.assertEqual(restarted.current_occupancy, 11)
             restarted.occupancy.close()
 
+    def test_video_session_is_zero_and_not_persistent_across_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = {
+                "counting": {
+                    **CONFIG["counting"],
+                    "camera_id": "video_session",
+                    "session_only": True,
+                    "initial_occupancy": 0,
+                    "persistence_path": ":memory:",
+                }
+            }
+
+            video_a = LineCounter(base, root)
+            video_a.process_tracks([Track(101, (40, 40, 60, 80), 0.9)])
+            video_a.process_tracks([Track(101, (40, 120, 60, 160), 0.9)])
+            self.assertEqual(video_a.current_occupancy, 1)
+            self.assertEqual(video_a.session_entries, 1)
+            self.assertEqual(video_a.total_entries, 0)
+            video_a.occupancy.close()
+
+            video_b = LineCounter(base, root)
+            self.assertEqual(video_b.current_occupancy, 0)
+            self.assertEqual(video_b.session_entries, 0)
+            self.assertEqual(video_b.session_exits, 0)
+            self.assertEqual(video_b.total_entries, 0)
+            self.assertEqual(video_b.total_exits, 0)
+            video_b.occupancy.close()
+
+    def test_usb_and_rtsp_camera_occupancy_is_isolated_and_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usb_0 = {
+                "counting": {
+                    **CONFIG["counting"],
+                    "camera_id": "usb_0",
+                    "persistence_path": "occupancy.db",
+                }
+            }
+            usb_1 = {
+                "counting": {
+                    **CONFIG["counting"],
+                    "camera_id": "usb_1",
+                    "persistence_path": "occupancy.db",
+                }
+            }
+            rtsp_1 = {
+                "counting": {
+                    **CONFIG["counting"],
+                    "camera_id": "rtsp_camera_1",
+                    "persistence_path": "occupancy.db",
+                }
+            }
+            rtsp_2 = {
+                "counting": {
+                    **CONFIG["counting"],
+                    "camera_id": "rtsp_camera_2",
+                    "persistence_path": "occupancy.db",
+                }
+            }
+
+            camera = LineCounter(usb_0, root)
+            camera.process_tracks([Track(201, (40, 40, 60, 80), 0.9)])
+            camera.process_tracks([Track(201, (40, 120, 60, 160), 0.9)])
+            camera.occupancy.close()
+
+            other_usb = LineCounter(usb_1, root)
+            self.assertEqual(other_usb.current_occupancy, 0)
+            other_usb.occupancy.close()
+
+            rtsp_a = LineCounter(rtsp_1, root)
+            rtsp_a.process_tracks([Track(301, (40, 40, 60, 80), 0.9)])
+            rtsp_a.process_tracks([Track(301, (40, 120, 60, 160), 0.9)])
+            rtsp_a.occupancy.close()
+
+            rtsp_b = LineCounter(rtsp_2, root)
+            self.assertEqual(rtsp_b.current_occupancy, 0)
+            rtsp_b.occupancy.close()
+
+            rtsp_restarted = LineCounter(rtsp_1, root)
+            self.assertEqual(rtsp_restarted.current_occupancy, 1)
+            self.assertEqual(rtsp_restarted.session_entries, 0)
+            self.assertEqual(rtsp_restarted.session_exits, 0)
+            rtsp_restarted.occupancy.close()
+
+    def test_recorded_video_line_scales_to_actual_frame_and_counts_once(self):
+        frame_width, frame_height = 1038, 480
+        line_a, line_b = LineCounter.scale_line_for_frame(
+            (320.0, 360.0),
+            (320.0, 720.0),
+            frame_width,
+            frame_height,
+            640.0,
+            720.0,
+        )
+        self.assertGreaterEqual(line_a[0], 0)
+        self.assertLess(line_a[0], frame_width)
+        self.assertLessEqual(line_b[1], frame_height - 1)
+
+        config = {
+            "counting": {
+                **CONFIG["counting"],
+                "camera_id": "video_session",
+                "session_only": True,
+                "persistence_path": ":memory:",
+                "line": {
+                    "point_a": list(line_a),
+                    "point_b": list(line_b),
+                },
+                "entry_direction": "b_to_a",
+                "exit_direction": "a_to_b",
+                "crossing_confirmation_frames": 1,
+            }
+        }
+        counter = LineCounter(config)
+        events = []
+        events += counter.process_tracks([
+            Track(501, (line_a[0] - 60, 180, line_a[0] - 20, 300), 0.9)
+        ])
+        events += counter.process_tracks([
+            Track(501, (line_a[0] + 20, 180, line_a[0] + 60, 300), 0.9)
+        ])
+        repeated = counter.process_tracks([
+            Track(501, (line_a[0] + 40, 180, line_a[0] + 80, 300), 0.9)
+        ])
+        events += repeated
+
+        self.assertEqual(counter.session_entries, 1)
+        self.assertEqual(counter.session_exits, 0)
+        self.assertEqual(counter.current_occupancy, 1)
+        self.assertEqual(repeated, [])
+
+        exit_events = counter.process_tracks([
+            Track(501, (line_a[0] - 60, 180, line_a[0] - 20, 300), 0.9)
+        ])
+        exit_events += counter.process_tracks([
+            Track(501, (line_a[0] - 80, 180, line_a[0] - 40, 300), 0.9)
+        ])
+        self.assertEqual(counter.session_exits, 1)
+        self.assertEqual(counter.current_occupancy, 0)
+        counter.occupancy.close()
+
 
 if __name__ == "__main__":
     unittest.main()

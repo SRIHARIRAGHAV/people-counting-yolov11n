@@ -14,6 +14,31 @@ from .occupancy_manager import OccupancyManager
 class LineCounter:
     """Process individual tracks and generate validated counting events."""
 
+    @staticmethod
+    def scale_line_for_frame(
+        point_a: tuple[float, float],
+        point_b: tuple[float, float],
+        frame_width: int,
+        frame_height: int,
+        reference_width: float = 640.0,
+        reference_height: float = 720.0,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        frame_width = max(1, int(frame_width))
+        frame_height = max(1, int(frame_height))
+        reference_width = max(1.0, float(reference_width))
+        reference_height = max(1.0, float(reference_height))
+        scale_x = frame_width / reference_width
+        scale_y = frame_height / reference_height
+        scaled_a = (
+            min(max(0.0, point_a[0] * scale_x), float(frame_width - 1)),
+            min(max(0.0, point_a[1] * scale_y), float(frame_height - 1)),
+        )
+        scaled_b = (
+            min(max(0.0, point_b[0] * scale_x), float(frame_width - 1)),
+            min(max(0.0, point_b[1] * scale_y), float(frame_height - 1)),
+        )
+        return scaled_a, scaled_b
+
     def __init__(self, config: dict[str, Any], project_root: Path | str | None = None):
         counting = config.get("counting", {})
         line = counting.get("line", {})
@@ -41,6 +66,7 @@ class LineCounter:
         self.allow_negative_occupancy = bool(
             counting.get("allow_negative_occupancy", False)
         )
+        self.session_only = bool(counting.get("session_only", False))
         self.direction = DirectionDetector(point_a, point_b, confirmation, self.dead_zone)
         self.duplicate_prevention = DuplicatePrevention(cooldown)
         project_root = project_root or getattr(self, "project_root", None)
@@ -56,8 +82,13 @@ class LineCounter:
         )
         initial, entries, exits = self.occupancy.load()
         self.initial_occupancy = initial
-        self._total_entries = entries
-        self._total_exits = exits
+        if self.session_only:
+            self.initial_occupancy = 0
+            self._total_entries = 0
+            self._total_exits = 0
+        else:
+            self._total_entries = entries
+            self._total_exits = exits
         self._session_entries = 0
         self._session_exits = 0
         self.events = self.occupancy.events()
@@ -66,6 +97,9 @@ class LineCounter:
 
     @property
     def current_occupancy(self) -> int:
+        if self.session_only:
+            occupancy = self._session_entries - self._session_exits
+            return occupancy if self.allow_negative_occupancy else max(0, occupancy)
         occupancy = self.initial_occupancy + self._total_entries - self._total_exits
         return occupancy if self.allow_negative_occupancy else max(0, occupancy)
 
@@ -127,9 +161,14 @@ class LineCounter:
             if persistent_event is None:
                 continue
             initial, entries, exits = self.occupancy.load()
-            self.initial_occupancy = initial
-            self._total_entries = entries
-            self._total_exits = exits
+            if self.session_only:
+                self.initial_occupancy = 0
+                self._total_entries = 0
+                self._total_exits = 0
+            else:
+                self.initial_occupancy = initial
+                self._total_entries = entries
+                self._total_exits = exits
             event = dict(persistent_event)
             event["tracking_id"] = track_id
             event["track_id"] = track_id
@@ -167,8 +206,13 @@ class LineCounter:
     def reset(self) -> None:
         self.occupancy.reset(self.initial_occupancy)
         _, entries, exits = self.occupancy.load()
-        self._total_entries = entries
-        self._total_exits = exits
+        if self.session_only:
+            self.initial_occupancy = 0
+            self._total_entries = 0
+            self._total_exits = 0
+        else:
+            self._total_entries = entries
+            self._total_exits = exits
         self.events.clear()
         self._session_entries = 0
         self._session_exits = 0

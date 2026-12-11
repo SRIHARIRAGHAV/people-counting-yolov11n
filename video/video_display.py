@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import threading
 import math
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,14 @@ class VideoDisplay:
         self.window_error: Optional[str] = None
         self.frames_written = 0
         self._display_frame_index = 0
+        self.playback_source_fps = 0.0
+        self._playback_next_time: Optional[float] = None
+
+    def configure_playback(self, source_fps: float, source_type: str) -> None:
+        self.playback_source_fps = (
+            float(source_fps) if str(source_type).lower() == "video" and source_fps > 0 else 0.0
+        )
+        self._playback_next_time = None
 
     def needs_rendering(self) -> bool:
         return bool(self.display_enabled or self.output_enabled)
@@ -294,6 +303,224 @@ class VideoDisplay:
         if self.writer is writer:
             self.writer = None
 
+    @staticmethod
+    def _clamp(value: float, minimum: float, maximum: float) -> float:
+        return max(minimum, min(maximum, value))
+
+    def _text_fits(
+        self,
+        text: str,
+        width: int,
+        font_scale: float,
+        thickness: int = 1,
+    ) -> bool:
+        if cv2 is None:
+            return True
+        (text_width, _), _ = cv2.getTextSize(
+            text,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            thickness,
+        )
+        return text_width <= max(1, width)
+
+    def _fit_text(
+        self,
+        text: str,
+        available_width: int,
+        font_scale: float,
+        minimum_scale: float,
+        thickness: int = 1,
+    ) -> tuple[str, float]:
+        fitted_scale = max(minimum_scale, font_scale)
+        if self._text_fits(text, available_width, fitted_scale, thickness):
+            return text, fitted_scale
+        while fitted_scale > minimum_scale:
+            fitted_scale = max(minimum_scale, fitted_scale - 0.02)
+            if self._text_fits(text, available_width, fitted_scale, thickness):
+                return text, fitted_scale
+        ellipsis = "..."
+        candidate = text
+        while len(candidate) > 1:
+            candidate = candidate[:-1]
+            truncated = candidate.rstrip() + ellipsis
+            if self._text_fits(truncated, available_width, minimum_scale, thickness):
+                return truncated, minimum_scale
+        return ellipsis, minimum_scale
+
+    def _calculate_overlay_layout(
+        self,
+        frame_width: int,
+        frame_height: int,
+        source_label: str,
+        timestamp: str,
+        metrics: list[tuple[str, str, str]],
+    ) -> dict[str, Any]:
+        frame_width = max(1, int(frame_width))
+        frame_height = max(1, int(frame_height))
+        margin = max(6, min(12, int(round(min(frame_width, frame_height) * 0.02))))
+        panel_width = min(frame_width - 2 * margin, 760)
+        panel_width = max(1, panel_width)
+        panel_x = margin
+        panel_y = margin
+
+        scale = self._clamp(
+            min(frame_width / 1280.0, frame_height / 720.0),
+            0.55,
+            1.15,
+        )
+        header_scale = self._clamp(0.48 * scale, 0.38, 0.65)
+        label_scale = self._clamp(0.27 * scale, 0.22, 0.38)
+        value_scale = self._clamp(0.52 * scale, 0.38, 0.68)
+        detail_scale = self._clamp(0.27 * scale, 0.22, 0.34)
+
+        if panel_width >= 700:
+            column_count = 5
+        elif panel_width >= 480:
+            column_count = 3
+        else:
+            column_count = 2
+        row_count = int(math.ceil(len(metrics) / float(column_count)))
+        header_height = max(44, min(64, int(round(56 * scale))))
+        row_height = (
+            max(52, min(78, int(round(68 * scale))))
+            if column_count == 5
+            else max(44, min(64, int(round(52 * scale))))
+        )
+        panel_height = header_height + row_count * row_height + 12
+        panel_height = min(panel_height, frame_height - 2 * margin)
+        panel_height = max(1, panel_height)
+
+        panel_x = min(max(0, panel_x), max(0, frame_width - panel_width))
+        panel_y = min(max(0, panel_y), max(0, frame_height - panel_height))
+        padding = max(8, int(round(10 * scale)))
+
+        status_color = (60, 210, 110) if self.status == "LIVE" else (50, 180, 245)
+        title = "PEOPLE COUNTING"
+        title, title_scale = self._fit_text(
+            title,
+            max(60, panel_width // 3),
+            header_scale,
+            0.38,
+            1,
+        )
+        status, status_scale = self._fit_text(
+            self.status,
+            max(45, panel_width // 8),
+            0.52 * scale,
+            0.38,
+            2,
+        )
+        (status_width, _), _ = cv2.getTextSize(
+            status, cv2.FONT_HERSHEY_SIMPLEX, status_scale, 2
+        )
+        source_text = source_label[:34]
+        source_text, source_scale = self._fit_text(
+            source_text,
+            max(80, panel_width - 190),
+            0.38 * scale,
+            0.22,
+            1,
+        )
+        (source_width, _), _ = cv2.getTextSize(
+            source_text,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            source_scale,
+            1,
+        )
+        source_type_text = self.source_type.upper()
+        source_type_text, source_type_scale = self._fit_text(
+            source_type_text,
+            max(40, panel_width // 8),
+            0.30 * scale,
+            0.22,
+            1,
+        )
+        timestamp_text, timestamp_scale = self._fit_text(
+            timestamp,
+            max(100, panel_width // 3),
+            0.38 * scale,
+            0.22,
+            1,
+        )
+        header = [
+            (title, (panel_x + padding, panel_y + max(18, int(header_height * 0.42))), (245, 248, 252), 1, title_scale),
+            (status, (panel_x + panel_width - status_width - padding, panel_y + max(18, int(header_height * 0.42))), status_color, 2, status_scale),
+            (source_text, (panel_x + padding, panel_y + header_height - 8), (170, 190, 210), 1, source_scale),
+            (source_type_text, (panel_x + padding + source_width + 8, panel_y + header_height - 8), (170, 190, 210), 1, source_type_scale),
+            (timestamp_text, (panel_x + panel_width - min(panel_width // 3, 170) - padding, panel_y + header_height - 8), (210, 220, 232), 1, timestamp_scale),
+        ]
+
+        available_width = max(1, panel_width - 2 * padding)
+        card_width = max(1, available_width // column_count)
+        metric_layout: list[dict[str, Any]] = []
+        abbreviations = {
+            "CURRENT OCCUPANCY": "OCCUPANCY",
+            "SESSION ENTRIES": "ENTRIES",
+            "SESSION EXITS": "EXITS",
+            "ACTIVE PERSONS": "ACTIVE",
+            "PROCESSING FPS": "PROCESS FPS",
+        }
+        for index, (label, value, detail) in enumerate(metrics):
+            row = index // column_count
+            column = index % column_count
+            x = panel_x + padding + column * card_width
+            y = panel_y + header_height + row * row_height
+            cell_width = card_width - padding
+            display_label = label
+            if not self._text_fits(label, cell_width, label_scale, 1):
+                display_label = abbreviations.get(label, label)
+            display_label, fitted_label_scale = self._fit_text(
+                display_label,
+                cell_width,
+                label_scale,
+                0.22,
+                1,
+            )
+            display_value, fitted_value_scale = self._fit_text(
+                value,
+                cell_width,
+                value_scale,
+                0.38,
+                2,
+            )
+            display_detail, fitted_detail_scale = self._fit_text(
+                detail,
+                cell_width,
+                detail_scale,
+                0.22,
+                1,
+            )
+            label_baseline = y + max(12, int(row_height * 0.22))
+            value_baseline = y + max(29, int(row_height * 0.50))
+            detail_baseline = y + max(44, int(row_height * 0.78))
+            metric_layout.append({
+                "label": display_label,
+                "value": display_value,
+                "detail": display_detail,
+                "label_pos": (x, min(label_baseline, panel_y + panel_height - 2)),
+                "value_pos": (x, min(value_baseline, panel_y + panel_height - 2)),
+                "detail_pos": (x, min(detail_baseline, panel_y + panel_height - 2)),
+                "label_scale": fitted_label_scale,
+                "value_scale": fitted_value_scale,
+                "detail_scale": fitted_detail_scale,
+                "rect": (x, y, x + card_width, y + row_height),
+            })
+
+        return {
+            "panel": (panel_x, panel_y, panel_width, panel_height),
+            "column_count": column_count,
+            "row_count": row_count,
+            "fonts": {
+                "header": header_scale,
+                "label": label_scale,
+                "value": value_scale,
+                "detail": detail_scale,
+            },
+            "header": header,
+            "metrics": metric_layout,
+        }
+
     def draw(
         self,
         frame: np.ndarray,
@@ -311,93 +538,20 @@ class VideoDisplay:
             raise RuntimeError("OpenCV is required to draw video annotations.")
         annotated = self._prepare_bgr_frame(frame).copy()
         track_list = list(tracks)
+        height, width = annotated.shape[:2]
+
+        # Drawing order: counting line, detections, track IDs, then statistics.
+        cv2.line(annotated, self.point_a, self.point_b, (0, 220, 255), 3)
+        cv2.circle(annotated, self.point_a, 6, (0, 220, 0), -1)
+        cv2.circle(annotated, self.point_b, 6, (0, 0, 255), -1)
         for track in track_list:
             x1, y1, x2, y2 = (int(value) for value in track.box)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), (255, 180, 0), 2)
             label = f"ID {track.track_id}  {track.confidence:.2f}"
             cv2.putText(annotated, label, (x1, max(20, y1 - 8)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
-        height, width = annotated.shape[:2]
-        cv2.line(annotated, self.point_a, self.point_b, (0, 220, 255), 3)
-        cv2.circle(annotated, self.point_a, 6, (0, 220, 0), -1)
-        cv2.circle(annotated, self.point_b, 6, (0, 0, 255), -1)
-
-        panel_width = min(430, max(280, width - 20))
-        panel_height = 112
-        panel_candidates = [
-            (10, 10),
-            (max(10, width - panel_width - 10), 10),
-            (10, max(10, height - panel_height - 10)),
-            (
-                max(10, width - panel_width - 10),
-                max(10, height - panel_height - 10),
-            ),
-        ]
-        def region_score(point: tuple[int, int]) -> int:
-            px, py = point
-            return (
-                px <= self.point_a[0] <= px + panel_width
-                and py <= self.point_a[1] <= py + panel_height
-            ) + (
-                px <= self.point_b[0] <= px + panel_width
-                and py <= self.point_b[1] <= py + panel_height
-            )
-        panel_x, panel_y = min(panel_candidates, key=lambda candidate: (
-            region_score(candidate),
-            abs(candidate[0] - (width // 2)) + abs(candidate[1] - (height // 2)),
-        ))
-        panel = annotated.copy()
-        cv2.rectangle(
-            panel,
-            (panel_x, panel_y),
-            (panel_x + panel_width, panel_y + panel_height),
-            (20, 29, 42),
-            -1,
-        )
-        cv2.addWeighted(panel, 0.82, annotated, 0.18, 0, annotated)
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        cv2.putText(
-            annotated,
-            "PEOPLE COUNTING",
-            (panel_x + 12, panel_y + 22),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.50,
-            (245, 248, 252),
-            1,
-            cv2.LINE_AA,
-        )
-        status_color = (60, 210, 110) if self.status == "LIVE" else (50, 180, 245)
-        cv2.putText(
-            annotated,
-            self.status,
-            (panel_x + panel_width - 62, panel_y + 22),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.52,
-            status_color,
-            2,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            annotated,
-            self.source_label[:34],
-            (panel_x + 12, panel_y + 42),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.38,
-            (170, 190, 210),
-            1,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            annotated,
-            timestamp,
-            (panel_x + panel_width - 160, panel_y + 42),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.38,
-            (210, 220, 232),
-            1,
-            cv2.LINE_AA,
-        )
         active_ids = ", ".join(str(track.track_id) for track in track_list[:8])
         metrics = [
             ("CURRENT OCCUPANCY", str(occupancy), ""),
@@ -406,17 +560,56 @@ class VideoDisplay:
             ("ACTIVE PERSONS", str(len(track_list)), f"IDs {active_ids or '-'}"),
             ("PROCESSING FPS", f"{processing_fps:.1f}", f"Inference {inference_fps:.1f}"),
         ]
-        start_x = panel_x + 10
-        available_width = max(1, panel_width - 20)
-        card_width = available_width / len(metrics)
-        for index, (label, value, detail) in enumerate(metrics):
-            x = int(start_x + index * card_width)
+        layout = self._calculate_overlay_layout(
+            width,
+            height,
+            self.source_label,
+            timestamp,
+            metrics,
+        )
+        panel_x, panel_y, panel_width, panel_height = layout["panel"]
+        original_roi = annotated[
+            panel_y:panel_y + panel_height,
+            panel_x:panel_x + panel_width,
+        ].copy()
+        panel_roi = np.full(
+            (panel_height, panel_width, 3),
+            (20, 29, 42),
+            dtype=np.uint8,
+        )
+        cv2.addWeighted(
+            original_roi,
+            0.18,
+            panel_roi,
+            0.82,
+            0,
+            original_roi,
+        )
+        annotated[
+            panel_y:panel_y + panel_height,
+            panel_x:panel_x + panel_width,
+        ] = original_roi
+
+        header_items = layout["header"]
+        for text, position, color, thickness, font_scale in header_items:
+            cv2.putText(
+                annotated,
+                text,
+                position,
+                cv2.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                color,
+                thickness,
+                cv2.LINE_AA,
+            )
+        for item in layout["metrics"]:
+            label, value, detail = item["label"], item["value"], item["detail"]
             cv2.putText(
                 annotated,
                 label,
-                (x, panel_y + 61),
+                item["label_pos"],
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.32,
+                item["label_scale"],
                 (150, 174, 196),
                 1,
                 cv2.LINE_AA,
@@ -424,20 +617,20 @@ class VideoDisplay:
             cv2.putText(
                 annotated,
                 value,
-                (x, panel_y + 82),
+                item["value_pos"],
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.50,
+                item["value_scale"],
                 (245, 248, 252),
-                1,
+                2 if item["value_scale"] >= 0.45 else 1,
                 cv2.LINE_AA,
             )
             if detail:
                 cv2.putText(
                     annotated,
-                    detail[:25],
-                    (x, panel_y + 101),
+                    detail,
+                    item["detail_pos"],
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.28,
+                    item["detail_scale"],
                     (170, 190, 210),
                     1,
                     cv2.LINE_AA,
@@ -457,10 +650,15 @@ class VideoDisplay:
             )
         if self.output_async and self._writer_running:
             try:
-                self._output_queue.put(frame.copy(), timeout=0.05)
+                if self.source_type == "video":
+                    self._output_queue.put(frame.copy())
+                else:
+                    self._output_queue.put(frame.copy(), timeout=0.05)
             except queue.Full:
                 if self.writer_error is None:
-                    self.writer_error = "Output writer queue is full; frame dropped."
+                    self.writer_error = (
+                        "Output writer queue remained full; recording cannot keep up."
+                    )
         elif self.writer is not None:
             self.writer.write(frame)
             self.frames_written += 1
@@ -479,7 +677,40 @@ class VideoDisplay:
             )
             cv2.namedWindow("People Counting", cv2.WINDOW_AUTOSIZE)
             cv2.imshow("People Counting", display_frame)
-            key_pressed = cv2.waitKey(1) & 0xFF
+            wait_ms = 1
+            if self.playback_source_fps > 0:
+                now = time.perf_counter()
+                if self._playback_next_time is None:
+                    self._playback_next_time = now + (1.0 / self.playback_source_fps)
+                    wait_ms = 1
+                else:
+                    remaining = self._playback_next_time - now
+                    if remaining > 0:
+                        wait_ms = max(1, int(math.ceil(remaining * 1000.0)))
+                        actual_wait_start = time.perf_counter()
+                        key_pressed = cv2.waitKey(wait_ms) & 0xFF
+                        actual_wait = time.perf_counter() - actual_wait_start
+                        while (
+                            self._playback_next_time is not None
+                            and self._playback_next_time <= time.perf_counter()
+                        ):
+                            self._playback_next_time += 1.0 / self.playback_source_fps
+                        key_processed = key_pressed
+                        try:
+                            window_visible = cv2.getWindowProperty(
+                                "People Counting",
+                                cv2.WND_PROP_VISIBLE,
+                            )
+                        except cv2.error:
+                            window_visible = 0
+                        return key_processed in (ord("q"), ord("Q"), 27) or window_visible < 1
+                    while (
+                        self._playback_next_time is not None
+                        and self._playback_next_time <= now
+                    ):
+                        self._playback_next_time += 1.0 / self.playback_source_fps
+                    wait_ms = 1
+            key_pressed = cv2.waitKey(wait_ms) & 0xFF
             try:
                 window_visible = cv2.getWindowProperty(
                     "People Counting",

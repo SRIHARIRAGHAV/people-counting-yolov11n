@@ -26,6 +26,7 @@ class TestPerformance(unittest.TestCase):
         self.assertIn("cpu_percent", snapshot)
         self.assertIn("memory_rss_mib", snapshot)
         self.assertGreaterEqual(snapshot["average_inference_latency_ms"], 12.0)
+        self.assertGreaterEqual(snapshot["average_tracking_latency_ms"], 3.0)
 
     def test_disabled_rendering_skips_overlays(self):
         display = VideoDisplay(
@@ -226,6 +227,106 @@ class TestPerformance(unittest.TestCase):
         self.assertIn("Lifetime 12", labels)
         self.assertIn("Lifetime 3", labels)
         self.assertIn("24.5", labels)
+
+    def test_responsive_overlay_layout_for_supported_frame_sizes(self):
+        frame_sizes = [
+            (625, 243),
+            (733, 205),
+            (640, 360),
+            (1280, 720),
+            (1920, 1080),
+        ]
+        metrics = [
+            ("CURRENT OCCUPANCY", "9", ""),
+            ("SESSION ENTRIES", "2", "Lifetime 12"),
+            ("SESSION EXITS", "1", "Lifetime 3"),
+            ("ACTIVE PERSONS", "1", "IDs 42"),
+            ("PROCESSING FPS", "24.5", "Inference 22.0"),
+        ]
+
+        for width, height in frame_sizes:
+            with self.subTest(size=(width, height)):
+                display = VideoDisplay(
+                    {
+                        "video": {
+                            "source_type": "rtsp",
+                            "source_label": "RTSP_Camera_Main",
+                        },
+                        "counting": {"line": {"point_a": [10, 20], "point_b": [100, 150]}},
+                    }
+                )
+                layout = display._calculate_overlay_layout(
+                    width,
+                    height,
+                    "RTSP_Camera_Main",
+                    "2026-12-11 09:51:49",
+                    metrics,
+                )
+                panel_x, panel_y, panel_width, panel_height = layout["panel"]
+                self.assertGreaterEqual(panel_x, 0)
+                self.assertGreaterEqual(panel_y, 0)
+                self.assertLessEqual(panel_x + panel_width, width)
+                self.assertLessEqual(panel_y + panel_height, height)
+                self.assertLess(panel_width, width)
+                self.assertLess(panel_height, height)
+                self.assertEqual((panel_x, panel_y), (layout["panel"][0], layout["panel"][1]))
+                self.assertGreater(layout["fonts"]["label"], 0)
+                self.assertGreater(layout["fonts"]["value"], 0)
+
+                cv2 = video_display.cv2
+                for index, item in enumerate(layout["metrics"]):
+                    text_entries = [
+                        (item["label"], item["label_pos"], item["label_scale"]),
+                        (item["value"], item["value_pos"], item["value_scale"]),
+                    ]
+                    if item["detail"]:
+                        text_entries.append(
+                            (item["detail"], item["detail_pos"], item["detail_scale"])
+                        )
+                    boxes = []
+                    for text, position, font_scale in text_entries:
+                        (text_width, text_height), baseline = cv2.getTextSize(
+                            text,
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            font_scale,
+                            1,
+                        )
+                        boxes.append(
+                            (
+                                position[0],
+                                position[1] - text_height,
+                                position[0] + text_width,
+                                position[1] + baseline,
+                            )
+                        )
+                    for current in range(len(boxes)):
+                        for following in range(current + 1, len(boxes)):
+                            left = max(boxes[current][0], boxes[following][0])
+                            top = max(boxes[current][1], boxes[following][1])
+                            right = min(boxes[current][2], boxes[following][2])
+                            bottom = min(boxes[current][3], boxes[following][3])
+                            self.assertFalse(
+                                left < right and top < bottom,
+                                (width, height, index, boxes),
+                            )
+
+                source = np.zeros((height, width, 3), dtype=np.uint8)
+                original_shape = source.shape
+                track = Track(42, (30, 40, 90, 180), 0.95)
+                result = display.draw(
+                    source,
+                    [track],
+                    12,
+                    3,
+                    9,
+                    24.5,
+                    22.0,
+                    "cpu",
+                    2,
+                    1,
+                )
+                self.assertEqual(result.shape, original_shape)
+                self.assertEqual(track.box, (30, 40, 90, 180))
 
 
 if __name__ == "__main__":

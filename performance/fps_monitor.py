@@ -14,6 +14,7 @@ class FPSMonitor:
         self.log_interval_seconds = max(0.1, float(log_interval_seconds))
         self._capture_times = deque(maxlen=120)
         self._processing_times = deque(maxlen=120)
+        self._display_times = deque(maxlen=120)
         self._inference_times = deque(maxlen=120)
         self._tracking_times = deque(maxlen=120)
         self._tracking_latencies = deque(maxlen=120)
@@ -51,6 +52,9 @@ class FPSMonitor:
     def record_processing(self, elapsed_seconds: float) -> None:
         self._processing_times.append(time.monotonic())
         self._processing_latencies.append(max(0.0, float(elapsed_seconds)))
+
+    def record_display(self) -> None:
+        self._display_times.append(time.monotonic())
 
     def record_inference(self, elapsed_seconds: float) -> None:
         self._inference_times.append(time.monotonic())
@@ -109,6 +113,9 @@ class FPSMonitor:
     def processing_fps(self) -> float:
         return self._fps(self._processing_times)
 
+    def display_fps(self) -> float:
+        return self._fps(self._display_times)
+
     def inference_fps(self) -> float:
         return self._fps(self._inference_times)
 
@@ -146,6 +153,7 @@ class FPSMonitor:
         return {
             "capture_fps": self.capture_fps(),
             "processing_fps": self.processing_fps(),
+            "display_fps": self.display_fps(),
             "inference_fps": self.inference_fps(),
             "average_inference_latency_ms": self.average_inference_latency_ms(),
             "tracking_fps": self.tracking_fps(),

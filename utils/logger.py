@@ -6,6 +6,18 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from .terminal_output import terminal_output
+
+
+class _LiveStatusStreamHandler(logging.StreamHandler):
+    def emit(self, record: logging.LogRecord) -> None:
+        with terminal_output.lock:
+            try:
+                message = self.format(record)
+            except Exception:
+                message = record.getMessage()
+            terminal_output.write_log(message)
+
 
 def setup_logger(name: str = "people_counting", log_dir: Optional[Path | str] = None) -> logging.Logger:
     logger = logging.getLogger(name)
@@ -17,7 +29,7 @@ def setup_logger(name: str = "people_counting", log_dir: Optional[Path | str] = 
         "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
         "%Y-%m-%d %H:%M:%S",
     )
-    console = logging.StreamHandler()
+    console = _LiveStatusStreamHandler()
     console.setFormatter(formatter)
     logger.addHandler(console)
 

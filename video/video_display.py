@@ -27,6 +27,9 @@ class VideoDisplay:
         line = counting.get("line", {})
         self.point_a = tuple(int(value) for value in line.get("point_a", [320, 360]))
         self.point_b = tuple(int(value) for value in line.get("point_b", [320, 720]))
+        self.entry_direction = str(counting.get("entry_direction", "a_to_b")).lower()
+        if self.entry_direction not in {"a_to_b", "b_to_a"}:
+            self.entry_direction = "a_to_b"
         self.display_enabled = bool(video.get("display_enabled", True))
         self.output_enabled = bool(video.get("output_enabled", True))
         self.output_path = str(video.get("output_path", "People_Counting/outputs/videos/people_counting.mp4"))
@@ -132,7 +135,7 @@ class VideoDisplay:
             "end": None,
             "drawing": False,
             "complete": False,
-            "message": "Click and drag to draw the counting line.",
+            "message": "Draw line. Press 1 (A->B entry) or 2 (B->A entry), then ENTER.",
         }
         window_name = "Configure Counting Line"
         display_image, scale, offset_x, offset_y = self._letterbox_frame(
@@ -207,6 +210,12 @@ class VideoDisplay:
                         complete=False,
                         message="Click and drag to redraw the counting line.",
                     )
+                elif key == ord("1"):
+                    self.entry_direction = "a_to_b"
+                    state["message"] = "Calibration: movement A to B is ENTRY."
+                elif key == ord("2"):
+                    self.entry_direction = "b_to_a"
+                    state["message"] = "Calibration: movement B to A is ENTRY."
                 elif key in (10, 13):
                     start = state["start"]
                     end = state["end"]
@@ -547,6 +556,9 @@ class VideoDisplay:
         for track in track_list:
             x1, y1, x2, y2 = (int(value) for value in track.box)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), (255, 180, 0), 2)
+            foot_x = (x1 + x2) // 2
+            foot_y = y2
+            cv2.circle(annotated, (foot_x, foot_y), 4, (0, 255, 255), -1)
             label = f"ID {track.track_id}  {track.confidence:.2f}"
             cv2.putText(annotated, label, (x1, max(20, y1 - 8)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)

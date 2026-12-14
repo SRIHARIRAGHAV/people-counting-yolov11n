@@ -99,16 +99,30 @@ def configured_input_source(
     def validate_source(source_type, value):
         source_type = str(source_type).lower()
         if source_type == "video":
-            raw_path = str(value).strip() if value is not None else ""
-            if not raw_path:
+            if isinstance(value, (list, tuple)):
+                raw_candidates = [str(item).strip() for item in value]
+            elif value is not None:
+                raw_candidates = [str(value).strip()]
+            else:
+                raw_candidates = []
+            raw_candidates = [candidate for candidate in raw_candidates if candidate]
+            if not raw_candidates:
                 raise ValueError("Video source path must not be empty.")
-            path = Path(raw_path).expanduser()
-            if not path.is_absolute():
-                path = Path(project_root) / path
-            resolved_path = path.resolve()
-            if not resolved_path.is_file():
-                raise ValueError(f"Video file not found: {resolved_path}")
-            return "video", str(resolved_path), f"Video path: {raw_path}"
+
+            attempted_paths: list[Path] = []
+            for raw_path in raw_candidates:
+                path = Path(raw_path).expanduser()
+                if not path.is_absolute():
+                    path = Path(project_root) / path
+                resolved_path = path.resolve()
+                attempted_paths.append(resolved_path)
+                if resolved_path.is_file():
+                    return "video", str(resolved_path), f"Video path: {raw_path}"
+
+            attempted = "\n".join(f"- {path}" for path in attempted_paths)
+            raise FileNotFoundError(
+                f"No configured video path exists. Attempted paths:\n{attempted}"
+            )
 
         if source_type == "usb":
             if isinstance(value, bool) or (
@@ -208,7 +222,11 @@ def configured_input_source(
 
         for index, (name, config) in enumerate(available_sources, start=1):
             if selected_type == "video":
-                description = config.get("path", "")
+                path_value = config.get("path", "")
+                if isinstance(path_value, list):
+                    description = " | ".join(str(path) for path in path_value)
+                else:
+                    description = str(path_value)
             elif selected_type == "usb":
                 description = f"Camera index {config.get('camera_index')}"
             else:
@@ -453,7 +471,7 @@ def run() -> int:
             source_override=args.source,
             interactive=True,
         )
-    except ValueError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         logger.error("%s", exc)
         return 1
 
@@ -565,6 +583,16 @@ def run() -> int:
             line_reference_height = float(saved_entrance.get("reference_height", source_height))
             config["counting"]["entry_direction"] = str(saved_entrance.get("entry_direction", "a_to_b"))
             config["counting"]["exit_direction"] = str(saved_entrance.get("exit_direction", "b_to_a"))
+            if "towards_camera_side" in saved_entrance:
+                config["counting"]["towards_camera_side"] = str(saved_entrance["towards_camera_side"])
+            if "away_camera_side" in saved_entrance:
+                config["counting"]["away_camera_side"] = str(saved_entrance["away_camera_side"])
+            elif config["counting"]["entry_direction"] == "a_to_b":
+                config["counting"]["towards_camera_side"] = "b"
+                config["counting"]["away_camera_side"] = "a"
+            else:
+                config["counting"]["towards_camera_side"] = "a"
+                config["counting"]["away_camera_side"] = "b"
             logger.info("Loaded saved entrance geometry: camera=%s", entrance_key)
         elif display.display_enabled:
             selected_line = display.select_counting_line(first_frame)
@@ -575,6 +603,14 @@ def run() -> int:
                 "point_a": list(selected_line[0]),
                 "point_b": list(selected_line[1]),
             }
+            config["counting"]["entry_direction"] = display.entry_direction
+            config["counting"]["exit_direction"] = (
+                "b_to_a" if display.entry_direction == "a_to_b" else "a_to_b"
+            )
+            towards_side = "b" if display.entry_direction == "a_to_b" else "a"
+            away_side = "a" if towards_side == "b" else "b"
+            config["counting"]["towards_camera_side"] = towards_side
+            config["counting"]["away_camera_side"] = away_side
             line_reference_width = source_width
             line_reference_height = source_height
             config_loader.save_entrance(
@@ -585,6 +621,8 @@ def run() -> int:
                     "line": config["counting"]["line"],
                     "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
                     "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
+                    "towards_camera_side": towards_side,
+                    "away_camera_side": away_side,
                 },
             )
             logger.info(
@@ -601,6 +639,16 @@ def run() -> int:
                 config["counting"].get("line_reference_height", 720)
             )
             configured_line = config["counting"].get("line", {})
+            entry_direction = str(config["counting"].get("entry_direction", "a_to_b"))
+            exit_direction = str(config["counting"].get("exit_direction", "b_to_a"))
+            towards_side = str(config["counting"].get(
+                "towards_camera_side",
+                "b" if entry_direction == "a_to_b" else "a",
+            ))
+            away_side = str(config["counting"].get(
+                "away_camera_side",
+                "a" if towards_side == "b" else "b",
+            ))
             config_loader.save_entrance(
                 entrance_key,
                 {
@@ -610,8 +658,10 @@ def run() -> int:
                         "point_a": list(configured_line.get("point_a", [320, 360])),
                         "point_b": list(configured_line.get("point_b", [320, 720])),
                     },
-                    "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
-                    "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
+                    "entry_direction": entry_direction,
+                    "exit_direction": exit_direction,
+                    "towards_camera_side": towards_side,
+                    "away_camera_side": away_side,
                 },
             )
             logger.info(

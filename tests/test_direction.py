@@ -38,6 +38,43 @@ class TestDirection(unittest.TestCase):
         self.assertIsNone(detector.update(4, (50, 104)))
         self.assertIsNone(detector.update(4, (50, 96)))
 
+    def test_vertical_line_segment_rejects_outside_endpoint(self):
+        detector = DirectionDetector((100, 100), (100, 300), 1)
+        detector.update(10, (50, 50))
+        direction = detector.update(10, (150, 50))
+        self.assertIsNone(direction)
+
+    def test_vertical_line_crossing_is_detected(self):
+        detector = DirectionDetector((100, 100), (100, 300), 1)
+        detector.update(11, (50, 200))
+        direction = detector.update(11, (150, 200))
+        self.assertEqual(direction, "b_to_a")
+
+    def test_diagonal_line_crossing_is_detected(self):
+        detector = DirectionDetector((100, 100), (300, 300), 1)
+        detector.update(12, (50, 150))
+        direction = detector.update(12, (350, 250))
+        self.assertEqual(direction, "b_to_a")
+
+    def test_camera_side_mapping_returns_entry_and_exit(self):
+        detector = DirectionDetector(
+            (0, 100),
+            (200, 100),
+            1,
+            towards_side="b",
+            away_side="a",
+        )
+        detector.update(13, (50, 80))
+        self.assertEqual(detector.update(13, (50, 120)), "entry")
+        self.assertEqual(detector.update(13, (50, 80)), "exit")
+
+    def test_fast_crossing_and_temporary_loss_preserve_confirmation(self):
+        detector = DirectionDetector((0, 100), (200, 100), 2)
+        detector.update(14, (50, 80))
+        detector.update(14, (150, 130))
+        detector.update(14, (150, 135))
+        self.assertIn(14, detector.track_sides)
+
 
 if __name__ == "__main__":
     unittest.main()

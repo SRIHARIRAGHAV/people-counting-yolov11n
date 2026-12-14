@@ -78,6 +78,68 @@ class TestInputSources(unittest.TestCase):
             (self.project_root / "video" / "park video.mp4").resolve(),
         )
 
+    def test_video_named_source_accepts_multiple_paths_and_uses_second_existing_path(self):
+        first_missing = self.project_root / "video" / "missing.mp4"
+        second_existing = self.project_root / "video" / "second.mp4"
+        second_existing.touch()
+        config = self.config(
+            "park_video",
+            {
+                "park_video": {
+                    "type": "video",
+                    "enabled": True,
+                    "path": ["video/missing.mp4", "video/second.mp4"],
+                }
+            },
+        )
+
+        source_type, source, description = configured_input_source(
+            config,
+            self.project_root,
+        )
+
+        self.assertEqual(source_type, "video")
+        self.assertFalse(first_missing.exists())
+        self.assertEqual(Path(source), second_existing.resolve())
+        self.assertEqual(description, "Video path: video/second.mp4")
+
+    def test_video_named_source_accepts_absolute_windows_or_linux_candidate(self):
+        absolute_existing = self.project_root / "video" / "absolute.mp4"
+        absolute_existing.touch()
+        for candidate in (str(absolute_existing), absolute_existing.as_posix()):
+            config = self.config(
+                "absolute_video",
+                {
+                    "absolute_video": {
+                        "type": "video",
+                        "enabled": True,
+                        "path": [candidate],
+                    }
+                },
+            )
+            source_type, source, _ = configured_input_source(config, self.project_root)
+            self.assertEqual(source_type, "video")
+            self.assertEqual(Path(source), absolute_existing.resolve())
+
+    def test_video_named_source_lists_all_paths_when_none_exist(self):
+        config = self.config(
+            "missing_video",
+            {
+                "missing_video": {
+                    "type": "video",
+                    "enabled": True,
+                    "path": ["video/one.mp4", "video/two.mp4"],
+                }
+            },
+        )
+
+        with self.assertRaises(FileNotFoundError) as context:
+            configured_input_source(config, self.project_root)
+
+        message = str(context.exception)
+        self.assertIn(str((self.project_root / "video" / "one.mp4").resolve()), message)
+        self.assertIn(str((self.project_root / "video" / "two.mp4").resolve()), message)
+
     def test_usb_named_source_returns_camera_index_without_opening_camera(self):
         config = self.config(
             "usb_0",
@@ -168,7 +230,10 @@ class TestInputSources(unittest.TestCase):
         )
         for config in invalid_configs:
             with self.subTest(config=config):
-                with self.assertRaises(ValueError):
+                source_name = config["input_selection"]["active_source"]
+                source_type = config["sources"].get(source_name, {}).get("type")
+                expected_error = FileNotFoundError if source_type == "video" else ValueError
+                with self.assertRaises(expected_error):
                     configured_input_source(config, self.project_root)
 
     def test_cli_source_overrides_remain_supported(self):

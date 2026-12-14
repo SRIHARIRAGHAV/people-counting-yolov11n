@@ -47,11 +47,14 @@ counting:
   dead_zone: 8.0
   entry_direction: "a_to_b"
   exit_direction: "b_to_a"
+  towards_camera_side: "b"
+  away_camera_side: "a"
   crossing_confirmation_frames: 2
   duplicate_prevention_enabled: true
   duplicate_cooldown_seconds: 3.0
   lost_track_frames: 30
   allow_negative_occupancy: false
+  debug_crossings: false
 
 video:
   source: "0"

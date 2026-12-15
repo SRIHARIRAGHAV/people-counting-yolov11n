@@ -11,6 +11,18 @@ entrances:
       - 706
     reference_height: 1080
     reference_width: 1920
+  video_One_person:
+    entry_direction: a_to_b
+    exit_direction: b_to_a
+    line:
+      point_a:
+      - 1500
+      - 1572
+      point_b:
+      - 2661
+      - 1572
+    reference_height: 2160
+    reference_width: 3840
   video_few_persons:
     entry_direction: a_to_b
     exit_direction: b_to_a

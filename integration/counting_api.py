@@ -14,10 +14,12 @@ class CountingAPI:
         line_counter: Any,
         fps_monitor: Optional[Any] = None,
         device: str = "cpu",
+        unique_counter = None
     ):
         self.line_counter = line_counter
         self.fps_monitor = fps_monitor
         self.device = device
+        self.unique_counter = unique_counter
 
     def get_snapshot(self, active_tracks: int = 0) -> dict[str, Any]:
         processing_fps = 0.0

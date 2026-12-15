@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from counting.occupancy_manager import OccupancyManager
@@ -24,6 +25,11 @@ class TestPersistentOccupancy(unittest.TestCase):
             self.assertEqual(entry["track_id"], 101)
             self.assertEqual(entry["event_type"], "ENTRY")
             self.assertIn("timestamp", entry)
+            event_time = datetime.fromisoformat(entry["timestamp"])
+            self.assertEqual(
+                entry["reporting_date"],
+                manager._reporting_date_for(event_time).isoformat(),
+            )
             self.assertEqual(entry["occupancy"], 6)
             self.assertEqual(exit_event["occupancy"], 5)
 
@@ -144,6 +150,22 @@ class TestPersistentOccupancy(unittest.TestCase):
                 )
                 """
             )
+            connection.execute(
+                """
+                INSERT INTO occupancy_events(
+                    event_id, camera_id, track_id, event_type, timestamp, occupancy
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "legacy-entry",
+                    "camera-a",
+                    9,
+                    "ENTRY",
+                    "2026-12-15T18:29:00+00:00",
+                    1,
+                ),
+            )
             connection.commit()
             connection.close()
 
@@ -165,7 +187,9 @@ class TestPersistentOccupancy(unittest.TestCase):
                 )
             }
             self.assertIn("dedup_key", columns)
+            self.assertIn("reporting_date", columns)
             self.assertIn("uq_occupancy_event_dedup", indexes)
+            self.assertEqual(manager.counts_for_date("2026-12-15"), (1, 0))
             manager.close()
 
 

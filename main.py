@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ try:
     from .detection.person_detector import PersonDetector
     from .tracking.bytetrack_manager import ByteTrackManager
     from .counting.line_counter import LineCounter
+    from .counting.unique_person_counter import UniquePersonCounter
     from .video.video_capture import VideoCapture
     from .video.video_display import VideoDisplay
     from .performance.fps_monitor import FPSMonitor
@@ -26,6 +28,7 @@ except ImportError:
     from detection.person_detector import PersonDetector
     from tracking.bytetrack_manager import ByteTrackManager
     from counting.line_counter import LineCounter
+    from counting.unique_person_counter import UniquePersonCounter
     from video.video_capture import VideoCapture
     from video.video_display import VideoDisplay
     from performance.fps_monitor import FPSMonitor
@@ -99,30 +102,16 @@ def configured_input_source(
     def validate_source(source_type, value):
         source_type = str(source_type).lower()
         if source_type == "video":
-            if isinstance(value, (list, tuple)):
-                raw_candidates = [str(item).strip() for item in value]
-            elif value is not None:
-                raw_candidates = [str(value).strip()]
-            else:
-                raw_candidates = []
-            raw_candidates = [candidate for candidate in raw_candidates if candidate]
-            if not raw_candidates:
+            raw_path = str(value).strip() if value is not None else ""
+            if not raw_path:
                 raise ValueError("Video source path must not be empty.")
-
-            attempted_paths: list[Path] = []
-            for raw_path in raw_candidates:
-                path = Path(raw_path).expanduser()
-                if not path.is_absolute():
-                    path = Path(project_root) / path
-                resolved_path = path.resolve()
-                attempted_paths.append(resolved_path)
-                if resolved_path.is_file():
-                    return "video", str(resolved_path), f"Video path: {raw_path}"
-
-            attempted = "\n".join(f"- {path}" for path in attempted_paths)
-            raise FileNotFoundError(
-                f"No configured video path exists. Attempted paths:\n{attempted}"
-            )
+            path = Path(raw_path).expanduser()
+            if not path.is_absolute():
+                path = Path(project_root) / path
+            resolved_path = path.resolve()
+            if not resolved_path.is_file():
+                raise ValueError(f"Video file not found: {resolved_path}")
+            return "video", str(resolved_path), f"Video path: {raw_path}"
 
         if source_type == "usb":
             if isinstance(value, bool) or (
@@ -222,11 +211,7 @@ def configured_input_source(
 
         for index, (name, config) in enumerate(available_sources, start=1):
             if selected_type == "video":
-                path_value = config.get("path", "")
-                if isinstance(path_value, list):
-                    description = " | ".join(str(path) for path in path_value)
-                else:
-                    description = str(path_value)
+                description = config.get("path", "")
             elif selected_type == "usb":
                 description = f"Camera index {config.get('camera_index')}"
             else:
@@ -361,6 +346,37 @@ def _format_duration(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _video_processing_complete(
+    source_type: str,
+    capture_finished: bool,
+    decoded_error: str | None,
+    processed_frames: int,
+    total_frames: int,
+) -> bool:
+    if source_type != "video":
+        return False
+    if not capture_finished or decoded_error:
+        return False
+    if total_frames <= 0:
+        return True
+    return processed_frames >= total_frames
+
+
+def _final_processing_status(
+    source_type: str,
+    interrupted: bool,
+    processing_error: str | None,
+    video_complete: bool,
+) -> str:
+    if processing_error:
+        return "ERROR"
+    if interrupted:
+        return "STOPPED"
+    if source_type == "video":
+        return "COMPLETE" if video_complete else "STOPPED"
+    return "STOPPED"
+
+
 def _print_live_status(
     *,
     source_name: str,
@@ -384,62 +400,50 @@ def _print_live_status(
     fps_snapshot: dict[str, Any],
     recording: bool,
     output_path: str,
+    total_unique_people: int = 0,
+    device: str = "CPU",
+    daily_summary: dict[str, Any] | None = None,
 ) -> None:
+    del active_tracks, elapsed_seconds, starting_occupancy, session_entries, session_exits, output_path
+    daily_summary = daily_summary or {}
+    reporting_date = daily_summary.get("reporting_date")
+    if reporting_date:
+        reporting_date = datetime.strptime(
+            str(reporting_date), "%Y-%m-%d"
+        ).strftime("%d-%m-%Y")
+    displayed_reset_time = datetime.strptime(
+        str(daily_summary.get("reset_time", "00:00")), "%H:%M"
+    ).strftime("%I:%M %p")
     progress = (
         f"{processed_frames / total_frames * 100:.2f}%"
         if total_frames > 0
         else "N/A"
     )
-    remaining = ""
-    if total_frames > 0 and processed_frames > 0:
-        remaining_frames = max(0, total_frames - processed_frames)
-        elapsed_per_frame = elapsed_seconds / processed_frames
-        remaining = f"\nEstimated Remaining : {_format_duration(remaining_frames * elapsed_per_frame)}"
-
-    lines = [
-        "==============================================================",
-        "                  PEOPLE COUNTING - LIVE STATUS",
-        "==============================================================",
-        f"Source             : {source_name}",
-        f"Source Type        : {source_type.upper()}",
-        f"Status             : {status}",
-        f"Resolution         : {width} x {height}",
-        f"Source FPS         : {source_fps:.2f}" if source_fps > 0 else "Source FPS         : N/A",
-        "--------------------------------------------------------------",
-        "VIDEO / STREAM PROGRESS",
-        f"Captured Frames    : {captured_frames}",
-        f"Processed Frames   : {processed_frames}",
-        f"Total Frames       : {total_frames if total_frames > 0 else 'N/A'}",
-        f"Progress           : {progress}",
-        f"Elapsed Time       : {_format_duration(elapsed_seconds)}",
-        remaining.lstrip("\n") if remaining else "",
-        "--------------------------------------------------------------",
-        "LIVE COUNTING",
-        f"Starting Occupancy : {starting_occupancy}",
-        f"Current Occupancy  : {current_occupancy}",
-        f"Session Entries    : {session_entries}",
-        f"Session Exits      : {session_exits}",
-        f"Lifetime Entries   : {lifetime_entries}",
-        f"Lifetime Exits     : {lifetime_exits}",
-        f"Active Persons     : {active_tracks}",
-        f"Active Track IDs   : {', '.join(str(track_id) for track_id in active_ids) if active_ids else '-'}",
-        "--------------------------------------------------------------",
-        "PERFORMANCE",
-        f"Capture FPS        : {fps_snapshot.get('capture_fps', 0.0):.2f}",
-        f"Processing FPS     : {fps_snapshot.get('processing_fps', 0.0):.2f}",
-        f"Inference FPS      : {fps_snapshot.get('inference_fps', 0.0):.2f}",
-        f"Display FPS        : {fps_snapshot.get('display_fps', 0.0):.2f}",
-        f"Average Inference  : {fps_snapshot.get('average_inference_latency_ms', 0.0):.2f} ms",
-        f"Average Tracking   : {fps_snapshot.get('average_tracking_latency_ms', 0.0):.2f} ms",
-        f"CPU Usage          : {fps_snapshot.get('cpu_percent', 0.0):.1f}%",
-        f"Memory Usage       : {fps_snapshot.get('memory_rss_mib', 0.0):.1f} MB",
-        "--------------------------------------------------------------",
-        f"Recording          : {'ACTIVE' if recording else 'DISABLED'}",
-        f"Output             : {output_path}",
-        "==============================================================",
-    ]
-    text = "\n".join(line for line in lines if line)
-    terminal_output.render(text)
+    terminal_output.render({
+        "source_name": source_name,
+        "source_type": source_type,
+        "status": status,
+        "width": width,
+        "height": height,
+        "source_fps": source_fps,
+        "processing_fps": fps_snapshot.get("processing_fps", 0.0),
+        "device": device,
+        "total_unique_people": total_unique_people,
+        "total_entries": lifetime_entries,
+        "total_exits": lifetime_exits,
+        "today_entries": int(daily_summary.get("today_entries", lifetime_entries)),
+        "today_exits": int(daily_summary.get("today_exits", lifetime_exits)),
+        "reporting_date": reporting_date or "N/A",
+        "reset_time": displayed_reset_time,
+        "timezone": str(daily_summary.get("timezone", "Asia/Kolkata")),
+        "current_occupancy": current_occupancy,
+        "active_ids": active_ids,
+        "captured_frames": captured_frames,
+        "processed_frames": processed_frames,
+        "total_frames": total_frames,
+        "progress": progress,
+        "recording": recording,
+    })
 
 
 def run() -> int:
@@ -471,7 +475,7 @@ def run() -> int:
             source_override=args.source,
             interactive=True,
         )
-    except (FileNotFoundError, ValueError) as exc:
+    except ValueError as exc:
         logger.error("%s", exc)
         return 1
 
@@ -537,6 +541,9 @@ def run() -> int:
     processed_frames = 0
     processing_started = time.monotonic()
     last_status_print = 0.0
+    interrupted = False
+    processing_error: str | None = None
+    video_complete = False
     try:
         logger.info("Connecting to %s source...", source_type)
         if not capture.start():
@@ -583,16 +590,6 @@ def run() -> int:
             line_reference_height = float(saved_entrance.get("reference_height", source_height))
             config["counting"]["entry_direction"] = str(saved_entrance.get("entry_direction", "a_to_b"))
             config["counting"]["exit_direction"] = str(saved_entrance.get("exit_direction", "b_to_a"))
-            if "towards_camera_side" in saved_entrance:
-                config["counting"]["towards_camera_side"] = str(saved_entrance["towards_camera_side"])
-            if "away_camera_side" in saved_entrance:
-                config["counting"]["away_camera_side"] = str(saved_entrance["away_camera_side"])
-            elif config["counting"]["entry_direction"] == "a_to_b":
-                config["counting"]["towards_camera_side"] = "b"
-                config["counting"]["away_camera_side"] = "a"
-            else:
-                config["counting"]["towards_camera_side"] = "a"
-                config["counting"]["away_camera_side"] = "b"
             logger.info("Loaded saved entrance geometry: camera=%s", entrance_key)
         elif display.display_enabled:
             selected_line = display.select_counting_line(first_frame)
@@ -603,14 +600,6 @@ def run() -> int:
                 "point_a": list(selected_line[0]),
                 "point_b": list(selected_line[1]),
             }
-            config["counting"]["entry_direction"] = display.entry_direction
-            config["counting"]["exit_direction"] = (
-                "b_to_a" if display.entry_direction == "a_to_b" else "a_to_b"
-            )
-            towards_side = "b" if display.entry_direction == "a_to_b" else "a"
-            away_side = "a" if towards_side == "b" else "b"
-            config["counting"]["towards_camera_side"] = towards_side
-            config["counting"]["away_camera_side"] = away_side
             line_reference_width = source_width
             line_reference_height = source_height
             config_loader.save_entrance(
@@ -621,8 +610,6 @@ def run() -> int:
                     "line": config["counting"]["line"],
                     "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
                     "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
-                    "towards_camera_side": towards_side,
-                    "away_camera_side": away_side,
                 },
             )
             logger.info(
@@ -639,16 +626,6 @@ def run() -> int:
                 config["counting"].get("line_reference_height", 720)
             )
             configured_line = config["counting"].get("line", {})
-            entry_direction = str(config["counting"].get("entry_direction", "a_to_b"))
-            exit_direction = str(config["counting"].get("exit_direction", "b_to_a"))
-            towards_side = str(config["counting"].get(
-                "towards_camera_side",
-                "b" if entry_direction == "a_to_b" else "a",
-            ))
-            away_side = str(config["counting"].get(
-                "away_camera_side",
-                "a" if towards_side == "b" else "b",
-            ))
             config_loader.save_entrance(
                 entrance_key,
                 {
@@ -658,10 +635,8 @@ def run() -> int:
                         "point_a": list(configured_line.get("point_a", [320, 360])),
                         "point_b": list(configured_line.get("point_b", [320, 720])),
                     },
-                    "entry_direction": entry_direction,
-                    "exit_direction": exit_direction,
-                    "towards_camera_side": towards_side,
-                    "away_camera_side": away_side,
+                    "entry_direction": str(config["counting"].get("entry_direction", "a_to_b")),
+                    "exit_direction": str(config["counting"].get("exit_direction", "b_to_a")),
                 },
             )
             logger.info(
@@ -694,6 +669,7 @@ def run() -> int:
         display.point_b = (int(round(scaled_b[0])), int(round(scaled_b[1])))
 
         counter = LineCounter(config, PROJECT_ROOT)
+        unique_counter = UniquePersonCounter(tracker.track_buffer)
         session_start_entries = counter.total_entries
         session_start_exits = counter.total_exits
         session_start_occupancy = counter.current_occupancy
@@ -703,7 +679,7 @@ def run() -> int:
             session_start_exits,
             session_start_occupancy,
         )
-        api = CountingAPI(counter, fps, detector.device)
+        api = CountingAPI(counter, fps, detector.device, unique_counter)
         api_config = config.get("api", {})
         if bool(api_config.get("enabled", False)):
             try:
@@ -738,7 +714,44 @@ def run() -> int:
         processed_frames = 0
         processing_started = time.monotonic()
         last_status_print = 0.0
+        dashboard_refresh_interval = max(
+            0.1,
+            float(
+                config.get("performance", {}).get(
+                    "dashboard_refresh_interval_seconds",
+                    0.25,
+                )
+            ),
+        )
+        terminal_output.start()
         with terminal_output.intercept_stdout():
+            _print_live_status(
+                source_name=source_description,
+                source_type=source_type,
+                status="PROCESSING" if source_type == "video" else "LIVE",
+                width=capture.source_width,
+                height=capture.source_height,
+                source_fps=capture.source_fps,
+                captured_frames=capture.captured_frames,
+                processed_frames=processed_frames,
+                total_frames=capture.total_source_frames,
+                elapsed_seconds=0.0,
+                starting_occupancy=session_start_occupancy,
+                current_occupancy=counter.current_occupancy,
+                session_entries=counter.session_entries,
+                session_exits=counter.session_exits,
+                active_tracks=len(last_tracks),
+                active_ids=tracker.get_active_track_ids(),
+                lifetime_entries=counter.total_entries,
+                lifetime_exits=counter.total_exits,
+                total_unique_people=unique_counter.get_unique_count(),
+                fps_snapshot=fps.snapshot(),
+                recording=config["video"].get("output_enabled", False),
+                output_path=display.output_path,
+                device=detector.device,
+                daily_summary=counter.daily_summary,
+            )
+            last_status_print = time.monotonic()
             while True:
                 if frame is None:
                     ok, frame = capture.read()
@@ -780,7 +793,7 @@ def run() -> int:
                     source_type != "video"
                     and frame_index % (frame_skip + 1) == 0
                 ) or source_type == "video"
-                tracks = last_tracks
+                tracks = last_tracks if should_process else []
                 new_events: list[dict[str, Any]] = []
                 if should_process:
                     tracks = tracker.update(frame)
@@ -788,6 +801,7 @@ def run() -> int:
                     fps.record_inference(tracker.last_inference_ms / 1000.0)
                     fps.record_tracking(tracker.last_tracking_ms / 1000.0)
                     counting_start = time.perf_counter()
+                    unique_counter.process_tracks(tracks)
                     new_events = counter.process_tracks(tracks)
                     fps.record_counting(time.perf_counter() - counting_start)
                     for event in new_events:
@@ -809,6 +823,33 @@ def run() -> int:
                 fps.sample_resources()
                 snapshot = api.get_snapshot(active_tracks=len(tracks))
                 processed_frames += 1
+                if new_events:
+                    _print_live_status(
+                        source_name=source_description,
+                        source_type=source_type,
+                        status="PROCESSING" if source_type == "video" else "LIVE",
+                        width=capture.source_width,
+                        height=capture.source_height,
+                        source_fps=capture.source_fps,
+                        captured_frames=capture.captured_frames,
+                        processed_frames=processed_frames,
+                        total_frames=capture.total_source_frames,
+                        elapsed_seconds=time.monotonic() - processing_started,
+                        starting_occupancy=session_start_occupancy,
+                        current_occupancy=counter.current_occupancy,
+                        session_entries=counter.session_entries,
+                        session_exits=counter.session_exits,
+                        active_tracks=len(tracks),
+                        active_ids=tracker.get_active_track_ids(),
+                        lifetime_entries=counter.total_entries,
+                        lifetime_exits=counter.total_exits,
+                        total_unique_people=unique_counter.get_unique_count(),
+                        fps_snapshot=fps.snapshot(),
+                        recording=config["video"].get("output_enabled", False),
+                        output_path=display.output_path,
+                        device=detector.device,
+                        daily_summary=counter.daily_summary,
+                    )
 
                 if display.needs_rendering():
                     annotated = display.draw(
@@ -830,10 +871,11 @@ def run() -> int:
                     fps.record_display()
                 if display.show(annotated):
                     logger.info("Exit requested by user.")
+                    interrupted = True
                     break
 
                 now_status = time.monotonic()
-                if now_status - last_status_print >= 1.0:
+                if now_status - last_status_print >= dashboard_refresh_interval:
                     last_status_print = now_status
                     _print_live_status(
                         source_name=source_description,
@@ -851,16 +893,23 @@ def run() -> int:
                         session_entries=counter.session_entries,
                         session_exits=counter.session_exits,
                         active_tracks=len(tracks),
-                        active_ids=[track.track_id for track in tracks[:20]],
+                        active_ids=tracker.get_active_track_ids(),
                         lifetime_entries=counter.total_entries,
                         lifetime_exits=counter.total_exits,
+                        total_unique_people=unique_counter.get_unique_count(),
                         fps_snapshot=fps.snapshot(),
                         recording=config["video"].get("output_enabled", False),
                         output_path=display.output_path,
+                        device=detector.device,
+                        daily_summary=counter.daily_summary,
                     )
                 frame = None
     except KeyboardInterrupt:
+        interrupted = True
         logger.info("Application interrupted.")
+    except Exception as exc:
+        processing_error = str(exc)
+        logger.exception("Dashboard processing error: %s", exc)
     finally:
         try:
             capture.release()
@@ -889,6 +938,13 @@ def run() -> int:
                         and capture.total_source_frames > 0
                         and processed_frames >= capture.total_source_frames
                     )
+                    video_complete = _video_processing_complete(
+                        source_type,
+                        capture.capture_finished,
+                        capture.decoded_error,
+                        processed_frames,
+                        capture.total_source_frames,
+                    )
                     logger.info(
                         "Video processing summary: captured=%d processed=%d "
                         "source_metadata_frames=%d complete=%s",
@@ -901,46 +957,55 @@ def run() -> int:
                         logger.error("%s", capture.decoded_error)
                 if counter is not None:
                     try:
-                        _print_live_status(
-                            source_name=source_description,
-                            source_type=source_type,
-                            status="COMPLETE" if source_type == "video" else "STOPPED",
-                            width=capture.source_width,
-                            height=capture.source_height,
-                            source_fps=capture.source_fps,
-                            captured_frames=capture.captured_frames,
-                            processed_frames=processed_frames,
-                            total_frames=capture.total_source_frames,
-                            elapsed_seconds=max(
-                                0.0,
-                                time.monotonic() - processing_started,
-                            ),
-                            starting_occupancy=session_start_occupancy,
-                            current_occupancy=counter.current_occupancy,
-                            session_entries=counter.session_entries,
-                            session_exits=counter.session_exits,
-                            active_tracks=len(last_tracks),
-                            active_ids=[track.track_id for track in last_tracks[:20]],
-                            lifetime_entries=counter.total_entries,
-                            lifetime_exits=counter.total_exits,
-                            fps_snapshot=fps.snapshot(),
-                            recording=config["video"].get("output_enabled", False),
-                            output_path=display.output_path,
+                        final_status = _final_processing_status(
+                            source_type,
+                            interrupted,
+                            processing_error,
+                            video_complete,
                         )
-                        terminal_output.finish(clear=False)
-                        print(
+                        daily_summary = counter.daily_summary
+                        final_state = {
+                            "source_name": source_description,
+                            "source_type": source_type,
+                            "status": final_status,
+                            "width": capture.source_width,
+                            "height": capture.source_height,
+                            "source_fps": capture.source_fps,
+                            "processing_fps": fps.snapshot().get("processing_fps", 0.0),
+                            "device": detector.device,
+                            "total_unique_people": unique_counter.get_unique_count(),
+                            "total_entries": counter.total_entries,
+                            "total_exits": counter.total_exits,
+                            "today_entries": daily_summary["today_entries"],
+                            "today_exits": daily_summary["today_exits"],
+                            "reporting_date": datetime.strptime(
+                                daily_summary["reporting_date"], "%Y-%m-%d"
+                            ).strftime("%d-%m-%Y"),
+                            "reset_time": datetime.strptime(
+                                daily_summary["reset_time"], "%H:%M"
+                            ).strftime("%I:%M %p"),
+                            "timezone": daily_summary["timezone"],
+                            "current_occupancy": counter.current_occupancy,
+                            "active_ids": tracker.get_active_track_ids(),
+                            "captured_frames": capture.captured_frames,
+                            "processed_frames": processed_frames,
+                            "total_frames": capture.total_source_frames,
+                            "recording": config["video"].get("output_enabled", False),
+                        }
+                        summary = (
                             f"Final session_entries={counter.session_entries} "
                             f"session_exits={counter.session_exits} "
                             f"total_entries={counter.total_entries} "
                             f"total_exits={counter.total_exits} "
+                            f"total_unique_detected_people={unique_counter.get_unique_count()} "
                             f"occupancy={counter.current_occupancy} "
                             f"session_occupancy_change={counter.current_occupancy - session_start_occupancy}"
                         )
+                        terminal_output.stop(final_state, summary)
                     finally:
-                        terminal_output.finish(clear=True)
                         counter.occupancy.close()
                 else:
-                    terminal_output.finish(clear=True)
+                    terminal_output.stop()
     return 0
 
 

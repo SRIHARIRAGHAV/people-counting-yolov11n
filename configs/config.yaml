@@ -47,14 +47,15 @@ counting:
   dead_zone: 8.0
   entry_direction: "a_to_b"
   exit_direction: "b_to_a"
-  towards_camera_side: "b"
-  away_camera_side: "a"
   crossing_confirmation_frames: 2
   duplicate_prevention_enabled: true
   duplicate_cooldown_seconds: 3.0
   lost_track_frames: 30
   allow_negative_occupancy: false
-  debug_crossings: false
+  daily_reset:
+    enabled: true
+    timezone: Asia/Kolkata
+    reset_time: "00:00"
 
 video:
   source: "0"
@@ -78,6 +79,7 @@ video:
 performance:
   fps_log_interval_seconds: 5.0
   resource_log_interval_seconds: 5.0
+  dashboard_refresh_interval_seconds: 0.25
 
 api:
   enabled: false

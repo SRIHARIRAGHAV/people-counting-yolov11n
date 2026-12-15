@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .direction_detector import DirectionDetector
 from .duplicate_prevention import DuplicatePrevention
@@ -39,8 +39,19 @@ class LineCounter:
         )
         return scaled_a, scaled_b
 
-    def __init__(self, config: dict[str, Any], project_root: Path | str | None = None):
+    def __init__(
+        self,
+        config: dict[str, Any],
+        project_root: Path | str | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ):
         counting = config.get("counting", {})
+        daily_reset = counting.get("daily_reset", {})
+        if not isinstance(daily_reset, dict):
+            raise ValueError("counting.daily_reset must be a mapping.")
+        self.daily_reset_enabled = bool(daily_reset.get("enabled", True))
+        self.timezone_name = str(daily_reset.get("timezone", "Asia/Kolkata"))
+        self.reset_time = str(daily_reset.get("reset_time", "00:00"))
         line = counting.get("line", {})
         point_a = tuple(float(value) for value in line.get("point_a", [320, 360]))
         point_b = tuple(float(value) for value in line.get("point_b", [320, 720]))
@@ -57,7 +68,7 @@ class LineCounter:
         if self.entry_direction == self.exit_direction:
             raise ValueError("entry_direction and exit_direction must be different.")
         confirmation = max(1, int(counting.get("crossing_confirmation_frames", 2)))
-        cooldown = 0.0
+        cooldown = max(0.0, float(counting.get("duplicate_cooldown_seconds", 3.0)))
         self.lost_track_frames = max(1, int(counting.get("lost_track_frames", 30)))
         self.dead_zone = max(0.0, float(counting.get("dead_zone", 0.0)))
         self.duplicate_prevention_enabled = bool(
@@ -67,17 +78,7 @@ class LineCounter:
             counting.get("allow_negative_occupancy", False)
         )
         self.session_only = bool(counting.get("session_only", False))
-        self.debug_crossings = bool(counting.get("debug_crossings", False))
-        towards_side = counting.get("towards_camera_side")
-        away_side = counting.get("away_camera_side")
-        self.direction = DirectionDetector(
-            point_a,
-            point_b,
-            confirmation,
-            self.dead_zone,
-            towards_side=towards_side,
-            away_side=away_side,
-        )
+        self.direction = DirectionDetector(point_a, point_b, confirmation, self.dead_zone)
         self.duplicate_prevention = DuplicatePrevention(cooldown)
         project_root = project_root or getattr(self, "project_root", None)
         persistence_path = counting.get("persistence_path") or ":memory:"
@@ -89,6 +90,9 @@ class LineCounter:
             persistence_path,
             counting.get("camera_id", "camera_01"),
             self.allow_negative_occupancy,
+            self.timezone_name,
+            self.reset_time,
+            clock,
         )
         initial, entries, exits = self.occupancy.load()
         self.initial_occupancy = initial
@@ -137,6 +141,14 @@ class LineCounter:
     def session_exits(self) -> int:
         return self._session_exits
 
+    @property
+    def daily_summary(self) -> dict[str, Any]:
+        summary = self.occupancy.daily_summary()
+        if not self.daily_reset_enabled:
+            summary["today_entries"] = self.total_entries
+            summary["today_exits"] = self.total_exits
+        return summary
+
     def process_tracks(self, tracks: Iterable[Any]) -> list[dict[str, Any]]:
         track_list = list(tracks)
         active_ids = set()
@@ -156,11 +168,7 @@ class LineCounter:
                 continue
 
             event_type: Optional[str] = None
-            if crossing_direction in {"entry", "ENTRY"}:
-                event_type = "entry"
-            elif crossing_direction in {"exit", "EXIT"}:
-                event_type = "exit"
-            elif crossing_direction == self.entry_direction:
+            if crossing_direction == self.entry_direction:
                 event_type = "entry"
             elif crossing_direction == self.exit_direction:
                 event_type = "exit"
@@ -188,16 +196,6 @@ class LineCounter:
             event["track_id"] = track_id
             event["direction"] = crossing_direction
             event["event_type"] = event_type.upper()
-            if self.debug_crossings:
-                debug = self.direction.last_crossing.get(track_id, {})
-                event["debug"] = {
-                    "track_id": track_id,
-                    "previous_side": debug.get("previous_side"),
-                    "current_side": debug.get("current_side"),
-                    "direction": crossing_direction,
-                    "crossing": "CONFIRMED",
-                    "counted": "YES",
-                }
             self.events.insert(0, event)
             if event_type == "entry":
                 self._session_entries += 1

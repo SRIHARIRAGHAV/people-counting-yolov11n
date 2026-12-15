@@ -45,6 +45,26 @@ class ByteTrackManager:
         self.last_inference_ms = 0.0
         self.last_tracking_ms = 0.0
 
+    @staticmethod
+    def active_track_ids(tracks: Iterable[Track]) -> list[int]:
+        """Return sorted, unique IDs for the current confirmed tracker output."""
+        active_ids: set[int] = set()
+        for track in tracks:
+            track_id = int(getattr(track, "track_id", getattr(track, "id", -1)))
+            if track_id >= 0:
+                active_ids.add(track_id)
+        return sorted(active_ids)
+
+    def get_active_tracks(self) -> list[Track]:
+        """Return the latest successful tracker update with no duplicate IDs."""
+        return [
+            track
+            for track_id, track in sorted(self._last_tracks.items())
+        ]
+
+    def get_active_track_ids(self) -> list[int]:
+        return self.active_track_ids(self.get_active_tracks())
+
     def update(self, frame: np.ndarray, detections: Optional[Iterable[Any]] = None) -> list[Track]:
         if frame is None:
             return []
@@ -58,7 +78,11 @@ class ByteTrackManager:
                 wall_ms = (time.perf_counter() - call_start) * 1000.0
                 self.last_inference_ms = wall_ms
                 self.last_tracking_ms = 0.0
-                self._last_tracks = {track.track_id: track for track in tracks}
+                self._last_tracks = {
+                    track.track_id: track
+                    for track in tracks
+                    if int(track.track_id) >= 0
+                }
                 return tracks
             except Exception as exc:
                 self.last_tracking_error = str(exc)
@@ -89,7 +113,11 @@ class ByteTrackManager:
                 self.last_inference_ms = inference_ms
                 self.last_tracking_ms = max(0.0, wall_ms - inference_ms)
                 tracks = self._parse_ultralytics(results, getattr(frame, "shape", None))
-                self._last_tracks = {track.track_id: track for track in tracks}
+                self._last_tracks = {
+                    track.track_id: track
+                    for track in tracks
+                    if int(track.track_id) >= 0
+                }
                 return tracks
             except Exception as exc:
                 self.last_tracking_error = str(exc)
@@ -97,7 +125,11 @@ class ByteTrackManager:
         if detections is None:
             detections = getattr(self.detector, "detect", lambda _frame: [])(frame)
         tracks = self.update_tracks(detections)
-        self._last_tracks = {track.track_id: track for track in tracks}
+        self._last_tracks = {
+            track.track_id: track
+            for track in tracks
+            if int(track.track_id) >= 0
+        }
         return tracks
 
     def _parse_ultralytics(
@@ -107,6 +139,7 @@ class ByteTrackManager:
     ) -> list[Track]:
         tracks: list[Track] = []
         seen_track_ids: set[int] = set()
+        emitted_track_ids: set[int] = set()
         for result in results:
             boxes = getattr(result, "boxes", None)
             if boxes is None:
@@ -135,9 +168,11 @@ class ByteTrackManager:
                 self._track_hits[track_id_int] = hit_count
                 if hit_count < self.min_track_hits:
                     continue
-                tracks.append(
-                    Track(track_id_int, box_tuple, confidence, hit_count)
-                )
+                if track_id_int not in emitted_track_ids:
+                    tracks.append(
+                        Track(track_id_int, box_tuple, confidence, hit_count)
+                    )
+                    emitted_track_ids.add(track_id_int)
         for track_id in tuple(self._track_hits):
             if track_id not in seen_track_ids:
                 del self._track_hits[track_id]
@@ -196,6 +231,7 @@ class ByteTrackManager:
 
         tracks: list[Track] = []
         seen_track_ids: set[int] = set()
+        emitted_track_ids: set[int] = set()
         for row in np.asarray(tracked_output):
             if len(row) < 7:
                 continue
@@ -210,12 +246,19 @@ class ByteTrackManager:
             self._track_hits[track_id_int] = hit_count
             if hit_count < self.min_track_hits:
                 continue
-            tracks.append(
-                Track(track_id_int, (x1, y1, x2, y2), confidence, hit_count)
-            )
+            if track_id_int not in emitted_track_ids:
+                tracks.append(
+                    Track(track_id_int, (x1, y1, x2, y2), confidence, hit_count)
+                )
+                emitted_track_ids.add(track_id_int)
         for track_id in tuple(self._track_hits):
             if track_id not in seen_track_ids:
                 del self._track_hits[track_id]
+        self._last_tracks = {
+            track.track_id: track
+            for track in tracks
+            if int(track.track_id) >= 0
+        }
         return tracks
 
     @staticmethod
@@ -230,6 +273,7 @@ class ByteTrackManager:
         """Update from externally supplied track/detection objects for testing or integrations."""
         tracks: list[Track] = []
         seen_track_ids: set[int] = set()
+        emitted_track_ids: set[int] = set()
         for index, item in enumerate(detections):
             track_id = getattr(item, "track_id", getattr(item, "id", index + 1))
             box = getattr(item, "box", None)
@@ -246,9 +290,11 @@ class ByteTrackManager:
                     self._track_hits[track_id_int] = hit_count
                 if hit_count < self.min_track_hits:
                     continue
-                tracks.append(
-                    Track(track_id_int, tuple(float(v) for v in box), confidence, hit_count)
-                )
+                if track_id_int not in emitted_track_ids:
+                    tracks.append(
+                        Track(track_id_int, tuple(float(v) for v in box), confidence, hit_count)
+                    )
+                    emitted_track_ids.add(track_id_int)
         for track_id in tuple(self._track_hits):
             if track_id not in seen_track_ids:
                 del self._track_hits[track_id]

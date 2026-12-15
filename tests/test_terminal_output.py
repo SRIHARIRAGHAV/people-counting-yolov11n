@@ -1,185 +1,172 @@
 import io
-import logging
-import os
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import main
-from utils.logger import _LiveStatusStreamHandler, setup_logger
-from utils.terminal_output import TerminalOutput, terminal_output
+from utils.terminal_output import (
+    build_dashboard_lines,
+    fallback_decision,
+)
 
 
-class _FakeTTY(io.StringIO):
-    def isatty(self) -> bool:
-        return True
+class TestDashboardView(unittest.TestCase):
+    def _state(self, active_count=0):
+        return {
+            "source_name": "park_video",
+            "source_type": "VIDEO",
+            "status": "PROCESSING",
+            "width": 1038,
+            "height": 480,
+            "source_fps": 30.0,
+            "processing_fps": 9.4,
+            "total_unique_people": 98,
+            "total_entries": 3,
+            "total_exits": 1,
+            "current_occupancy": 2,
+            "active_ids": list(range(1, active_count + 1)),
+            "captured_frames": 388,
+            "processed_frames": 384,
+            "total_frames": 476,
+            "recording": True,
+            "recent_events": [],
+        }
 
-    def fileno(self) -> int:
-        return 1
+    def test_line_width_is_exactly_72(self):
+        lines = build_dashboard_lines(self._state(5))
+        self.assertTrue(lines)
+        self.assertEqual({len(line) for line in lines}, {72})
 
+    def test_height_is_constant(self):
+        for count in (0, 1, 5, 12):
+            self.assertEqual(len(build_dashboard_lines(self._state(count))), 50)
 
-def _screen(raw: str) -> str:
-    lines: list[str] = [""]
-    row = col = 0
-    i = 0
-    while i < len(raw):
-        if raw.startswith("\x1b[", i):
-            end = i + 2
-            while end < len(raw) and raw[end] not in ("A", "J", "h", "l", "m"):
-                end += 1
-            if end >= len(raw):
-                break
-            cmd = raw[end]
-            param = raw[i + 2:end] or "0"
-            i = end + 1
-            if cmd == "A":
-                row = max(0, row - int(param))
-            elif cmd == "J":
-                if row < len(lines):
-                    del lines[row + 1:]
-                    lines[row] = lines[row][:col]
-            continue
-        ch = raw[i]
-        i += 1
-        if ch == "\r":
-            col = 0
-        elif ch == "\n":
-            row += 1
-            col = 0
-            while row >= len(lines):
-                lines.append("")
-        else:
-            while col >= len(lines[row]):
-                lines[row] += " "
-            lines[row] = lines[row][:col] + ch + lines[row][col + 1:]
-            col += 1
-    return "\n".join(lines)
-
-
-class TestTerminalOutput(unittest.TestCase):
-    def setUp(self) -> None:
-        terminal_output.finish(clear=False)
-
-    def tearDown(self) -> None:
-        terminal_output.finish(clear=False)
-
-    def test_n_renders_leave_one_dashboard_block(self) -> None:
-        stream = _FakeTTY()
-        manager = TerminalOutput()
-        with (
-            mock.patch.object(sys, "stdout", stream),
-            mock.patch("utils.terminal_output._enable_windows_vt", return_value=True),
-            mock.patch.object(manager, "_stream_width", return_value=80),
-        ):
-            for index in range(1, 31):
-                manager.render(
-                    "================================================\n"
-                    "PEOPLE COUNTING - LIVE STATUS\n"
-                    "================================================\n"
-                    f"Processed Frames   : {index}"
-                )
-
-        output = stream.getvalue()
-        self.assertIn("\x1b[?25l", output)
-        self.assertEqual(output.count("PEOPLE COUNTING - LIVE STATUS"), 30)
-        rendered = _screen(output)
-        self.assertEqual(rendered.count("PEOPLE COUNTING - LIVE STATUS"), 1)
-        self.assertIn("Processed Frames   : 30", rendered)
-
-    def test_complete_table_replaces_processing_table(self) -> None:
-        stream = _FakeTTY()
-        manager = TerminalOutput()
-        with (
-            mock.patch.object(sys, "stdout", stream),
-            mock.patch("utils.terminal_output._enable_windows_vt", return_value=True),
-            mock.patch.object(manager, "_stream_width", return_value=80),
-        ):
-            manager.render("Status             : PROCESSING\nFrame: 1")
-            manager.render(
-                "Status             : COMPLETE\n"
-                "Frame: 476\n"
-                "Final session_entries=2"
+    def test_live_status_maps_real_state(self):
+        with mock.patch("main.terminal_output.render") as render:
+            main._print_live_status(
+                source_name="video_15",
+                source_type="video",
+                status="PROCESSING",
+                width=1920,
+                height=1080,
+                source_fps=10.0,
+                captured_frames=50,
+                processed_frames=50,
+                total_frames=100,
+                elapsed_seconds=5.0,
+                starting_occupancy=0,
+                current_occupancy=0,
+                session_entries=1,
+                session_exits=1,
+                active_tracks=2,
+                active_ids=[101, 205],
+                lifetime_entries=1,
+                lifetime_exits=1,
+                fps_snapshot={"processing_fps": 12.5},
+                recording=False,
+                output_path="outputs/video.mp4",
+                total_unique_people=11,
             )
+        state = render.call_args.args[0]
+        self.assertEqual(state["active_ids"], [101, 205])
+        self.assertEqual(state["total_unique_people"], 11)
+        self.assertEqual(state["total_entries"], 1)
 
-        rendered = _screen(stream.getvalue())
-        self.assertIn("Status             : COMPLETE", rendered)
-        self.assertNotIn("Status             : PROCESSING", rendered)
-
-    def test_log_appears_above_dashboard(self) -> None:
-        stream = _FakeTTY()
-        manager = TerminalOutput()
-        with (
-            mock.patch.object(sys, "stdout", stream),
-            mock.patch("utils.terminal_output._enable_windows_vt", return_value=True),
-            mock.patch.object(manager, "_stream_width", return_value=80),
-        ):
-            manager.render("PEOPLE COUNTING - LIVE STATUS\nProcessed Frames: 10")
-            manager.write_log("INFO | COUNT event")
-
-        rendered = _screen(stream.getvalue())
-        self.assertIn("INFO | COUNT event", rendered)
-        self.assertIn("PEOPLE COUNTING - LIVE STATUS", rendered)
-        self.assertLess(
-            rendered.index("INFO | COUNT event"),
-            rendered.index("PEOPLE COUNTING - LIVE STATUS"),
-        )
-
-    def test_finish_restores_cursor(self) -> None:
-        stream = _FakeTTY()
-        manager = TerminalOutput()
-        with (
-            mock.patch.object(sys, "stdout", stream),
-            mock.patch("utils.terminal_output._enable_windows_vt", return_value=True),
-            mock.patch.object(manager, "_stream_width", return_value=80),
-        ):
-            manager.render("PEOPLE COUNTING - LIVE STATUS")
-            manager.finish(clear=True)
-
-        self.assertIn("\x1b[?25h", stream.getvalue())
-
-    def test_non_tty_prints_compact_status_not_full_table(self) -> None:
-        stream = io.StringIO()
-        stream.isatty = lambda: False
-        manager = TerminalOutput(fallback_interval_seconds=0.5)
-        with mock.patch.object(sys, "stdout", stream):
-            for index in range(1, 20):
-                manager.render(
-                    "PEOPLE COUNTING - LIVE STATUS\n"
-                    "Status             : PROCESSING\n"
-                    f"Processed Frames   : {index}\n"
-                    "Total Frames       : 476\n"
-                    "Progress           : 10.00%\n"
-                    "Current Occupancy  : 2"
-                )
-            manager.render(
-                "PEOPLE COUNTING - LIVE STATUS\n"
-                "Status             : COMPLETE\n"
-                "Processed Frames   : 476\n"
-                "Total Frames       : 476\n"
-                "Progress           : 100.00%\n"
-                "Current Occupancy  : 2"
+    def test_live_status_passes_daily_counts_and_reporting_date(self):
+        with mock.patch("main.terminal_output.render") as render:
+            main._print_live_status(
+                source_name="camera",
+                source_type="usb",
+                status="LIVE",
+                width=640,
+                height=480,
+                source_fps=30.0,
+                captured_frames=20,
+                processed_frames=20,
+                total_frames=0,
+                elapsed_seconds=1.0,
+                starting_occupancy=5,
+                current_occupancy=5,
+                session_entries=20,
+                session_exits=15,
+                active_tracks=3,
+                active_ids=[1, 2, 3],
+                lifetime_entries=200,
+                lifetime_exits=195,
+                fps_snapshot={},
+                recording=False,
+                output_path="",
+                daily_summary={
+                    "today_entries": 20,
+                    "today_exits": 15,
+                    "reporting_date": "2026-12-15",
+                    "reset_time": "00:00",
+                    "timezone": "Asia/Kolkata",
+                },
             )
+        state = render.call_args.args[0]
+        self.assertEqual(state["today_entries"], 20)
+        self.assertEqual(state["today_exits"], 15)
+        self.assertEqual(state["reporting_date"], "15-12-2026")
+        self.assertEqual(state["reset_time"], "12:00 AM")
+        self.assertEqual(state["current_occupancy"], 5)
 
-        output = stream.getvalue()
-        self.assertNotEqual(output.count("PEOPLE COUNTING - LIVE STATUS"), 20)
-        self.assertIn("PEOPLE COUNTING - LIVE STATUS", output)
-        self.assertIn("Status             : COMPLETE", output)
-
-    def test_setup_logger_uses_synchronized_handler(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            logger_name = "test_terminal_output_logger"
-            logging.getLogger(logger_name).handlers.clear()
-            logger = setup_logger(name=logger_name, log_dir=Path(tmp))
-            try:
-                self.assertTrue(
-                    any(isinstance(h, _LiveStatusStreamHandler) for h in logger.handlers)
+    def test_live_status_refresh_is_callable_multiple_times_before_shutdown(self):
+        with mock.patch("main.terminal_output.render") as render:
+            for processed in (10, 25, 40):
+                main._print_live_status(
+                    source_name="video_15",
+                    source_type="video",
+                    status="PROCESSING",
+                    width=1920,
+                    height=1080,
+                    source_fps=10.0,
+                    captured_frames=processed,
+                    processed_frames=processed,
+                    total_frames=100,
+                    elapsed_seconds=processed / 10.0,
+                    starting_occupancy=0,
+                    current_occupancy=0,
+                    session_entries=0,
+                    session_exits=0,
+                    active_tracks=0,
+                    active_ids=[],
+                    lifetime_entries=0,
+                    lifetime_exits=0,
+                    fps_snapshot={"processing_fps": 10.0},
+                    recording=False,
+                    output_path="outputs/video.mp4",
+                    total_unique_people=0,
                 )
-            finally:
-                for h in list(logger.handlers):
-                    h.close()
-                logging.getLogger(logger_name).handlers.clear()
+        self.assertEqual(render.call_count, 3)
+        states = [call.args[0] for call in render.call_args_list]
+        self.assertTrue(all(state["status"] == "PROCESSING" for state in states))
+        self.assertEqual([state["processed_frames"] for state in states], [10, 25, 40])
+
+    def test_no_active_tracks_displays_zero_and_none_message(self):
+        lines = build_dashboard_lines(self._state(0))
+        text = "\n".join(lines)
+        self.assertIn("Active Persons", text)
+        self.assertIn("0", text)
+        self.assertIn("No active persons", text)
+
+    def test_long_track_list_keeps_fixed_rows(self):
+        lines = build_dashboard_lines(self._state(12))
+        text = "\n".join(lines)
+        self.assertIn("+8 more", text)
+        active_rows = [
+            line for line in lines
+            if line[1:16].strip().isdigit() and "ACTIVE" in line
+        ]
+        self.assertEqual(len(active_rows), 4)
+
+    def test_fallback_decision(self):
+        allowed, reason = fallback_decision(False, 120, 60)
+        self.assertFalse(allowed)
+        self.assertIn("not a TTY", reason)
+        allowed, reason = fallback_decision(True, 73, 60)
+        self.assertFalse(allowed)
+        self.assertIn("Terminal too small", reason)
+        self.assertTrue(fallback_decision(True, 74, 50)[0])
 
 
 if __name__ == "__main__":
